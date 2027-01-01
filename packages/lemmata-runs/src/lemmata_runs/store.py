@@ -28,6 +28,7 @@ from lemmata_core.config import (
     RUNS_DB_REL,
     RUNS_JSONL_REL,
 )
+from lemmata_core.paths import file_lock
 from lemmata_core.runs import (
     HealthStatus,
     ParameterSplit,
@@ -392,64 +393,65 @@ class LemmataRunStore:
         figs_json = json.dumps(stored_card.figures)
         h5_json = json.dumps(stored_card.hdf5_datasets)
 
-        conn = self._connect()
-        try:
-            existing = conn.execute(
-                "SELECT created_at FROM runs WHERE run_id = ?", (stored_card.run_id,)
-            ).fetchone()
-            created_at = str(existing["created_at"]) if existing is not None else now
+        with file_lock(self.db_path.parent / "runs"):
+            conn = self._connect()
+            try:
+                existing = conn.execute(
+                    "SELECT created_at FROM runs WHERE run_id = ?", (stored_card.run_id,)
+                ).fetchone()
+                created_at = str(existing["created_at"]) if existing is not None else now
 
-            conn.execute(
-                """
-                INSERT INTO runs (
-                    run_id, name, status, logic_hash, ast_hash, source_hash,
-                    conventions_sha256, overall_health, pinned, started_at,
-                    created_at, updated_at, parameters_json, observables_json,
-                    tags_json, figures_json, hdf5_datasets_json, card_json
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-                ON CONFLICT(run_id) DO UPDATE SET
-                    name = excluded.name,
-                    status = excluded.status,
-                    logic_hash = excluded.logic_hash,
-                    ast_hash = excluded.ast_hash,
-                    source_hash = excluded.source_hash,
-                    conventions_sha256 = excluded.conventions_sha256,
-                    overall_health = excluded.overall_health,
-                    pinned = excluded.pinned,
-                    started_at = excluded.started_at,
-                    updated_at = excluded.updated_at,
-                    parameters_json = excluded.parameters_json,
-                    observables_json = excluded.observables_json,
-                    tags_json = excluded.tags_json,
-                    figures_json = excluded.figures_json,
-                    hdf5_datasets_json = excluded.hdf5_datasets_json,
-                    card_json = excluded.card_json
-                """,
-                (
-                    stored_card.run_id,
-                    stored_card.name,
-                    str(stored_card.status),
-                    stored_card.logic_hash,
-                    stored_card.ast_hash,
-                    stored_card.source_hash,
-                    stored_card.conventions_sha256,
-                    str(stored_card.overall_health),
-                    1 if stored_card.pinned else 0,
-                    stored_card.started_at,
-                    created_at,
-                    now,
-                    params_json,
-                    obs_json,
-                    tags_json,
-                    figs_json,
-                    h5_json,
-                    card_json,
-                ),
-            )
-            conn.commit()
-            self._sync_runs_jsonl(conn)
-        finally:
-            conn.close()
+                conn.execute(
+                    """
+                    INSERT INTO runs (
+                        run_id, name, status, logic_hash, ast_hash, source_hash,
+                        conventions_sha256, overall_health, pinned, started_at,
+                        created_at, updated_at, parameters_json, observables_json,
+                        tags_json, figures_json, hdf5_datasets_json, card_json
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    ON CONFLICT(run_id) DO UPDATE SET
+                        name = excluded.name,
+                        status = excluded.status,
+                        logic_hash = excluded.logic_hash,
+                        ast_hash = excluded.ast_hash,
+                        source_hash = excluded.source_hash,
+                        conventions_sha256 = excluded.conventions_sha256,
+                        overall_health = excluded.overall_health,
+                        pinned = excluded.pinned,
+                        started_at = excluded.started_at,
+                        updated_at = excluded.updated_at,
+                        parameters_json = excluded.parameters_json,
+                        observables_json = excluded.observables_json,
+                        tags_json = excluded.tags_json,
+                        figures_json = excluded.figures_json,
+                        hdf5_datasets_json = excluded.hdf5_datasets_json,
+                        card_json = excluded.card_json
+                    """,
+                    (
+                        stored_card.run_id,
+                        stored_card.name,
+                        str(stored_card.status),
+                        stored_card.logic_hash,
+                        stored_card.ast_hash,
+                        stored_card.source_hash,
+                        stored_card.conventions_sha256,
+                        str(stored_card.overall_health),
+                        1 if stored_card.pinned else 0,
+                        stored_card.started_at,
+                        created_at,
+                        now,
+                        params_json,
+                        obs_json,
+                        tags_json,
+                        figs_json,
+                        h5_json,
+                        card_json,
+                    ),
+                )
+                conn.commit()
+                self._sync_runs_jsonl(conn)
+            finally:
+                conn.close()
 
         return stored_card
 

@@ -31,9 +31,10 @@ class _FakeMCP:
 
 
 def _resolve_lemmata_cli() -> str:
-    candidate = Path(sys.executable).resolve().parent / "lemmata"
-    if candidate.is_file():
-        return str(candidate)
+    for parent in (Path(sys.executable).parent, Path(sys.executable).resolve().parent):
+        candidate = parent / "lemmata"
+        if candidate.is_file():
+            return str(candidate)
     found = shutil.which("lemmata")
     assert found is not None, "lemmata CLI executable not found"
     return found
@@ -632,5 +633,159 @@ def test_track_run_sigterm_and_reconcile_stale_running_runs(tmp_path: Path) -> N
     assert dead_after.runtime_seconds == pytest.approx(12.5)
     assert live_after is not None and live_after.status == RunStatus.RUNNING
     assert manual_after is not None and manual_after.status == RunStatus.RUNNING
+
+
+@pytest.mark.unit
+def test_track_run_shell_parsing_big_int_sidecar_reconcile_and_process_group(
+    tmp_path: Path,
+) -> None:
+    import os
+    import shlex
+    import signal
+
+    from lemmata_core import RunProgress
+    from lemmata_runs import reconcile_stale_running_runs
+
+    # 1. Shell option and metacharacter parsing for bash -c
+    scripts = tmp_path / "scripts"
+    scripts.mkdir(parents=True, exist_ok=True)
+    (scripts / "a.py").write_text("print('a')\n", encoding="utf-8")
+    (scripts / "b.py").write_text("print('b')\n", encoding="utf-8")
+
+    assert track_run_mod._extract_source_files(
+        ["bash", "-c", "python scripts/a.py; python scripts/b.py"], tmp_path
+    ) == ["scripts/a.py", "scripts/b.py"]
+    assert track_run_mod._extract_source_files(
+        ["bash", "-c", "python scripts/a.py&&python scripts/b.py"], tmp_path
+    ) == ["scripts/a.py", "scripts/b.py"]
+    assert track_run_mod._extract_source_files(
+        ["bash", "-c", "(python scripts/a.py)>out.log"], tmp_path
+    ) == ["scripts/a.py"]
+    assert track_run_mod._extract_source_files(
+        ["bash", "--norc", "-euo", "pipefail", "-c", "python scripts/a.py"], tmp_path
+    ) == ["scripts/a.py"]
+
+    # 2. Large 400-digit ints in METRICS_JSON do not crash run_tracked with OverflowError
+    big_script = scripts / "big.py"
+    big_script.write_text(
+        "print('METRICS_JSON: {\"big_int\": ' + '9'*400 + ', \"ok\": 1.5}')\n"
+        "print('LEMMATA_OBS: {\"step2\": 42}')\n",
+        encoding="utf-8",
+    )
+    rc_big = track_run_mod.run_tracked(
+        "run-bigint",
+        [sys.executable, str(big_script)],
+        workspace=tmp_path,
+        study="BigInt",
+        trigger_curate=False,
+    )
+    assert rc_big == 0
+    big_card = LemmataRunStore(tmp_path).get_run("run-bigint")
+    assert big_card is not None and big_card.status == RunStatus.SUCCESS
+    assert big_card.observables["big_int"] == int("9" * 400)
+    assert big_card.observables["step2"] == 42
+
+    with pytest.raises(ValueError, match="Non-finite"):
+        track_run_mod._parse_params_args(['{"x": NaN}'], flag_name="--obs")
+
+    # 3. reconcile_stale_running_runs harvests .lemmata/progress/<id>.json and skips foreign hosts
+    dead_pid = 999999
+    while True:
+        try:
+            os.kill(dead_pid, 0)
+            dead_pid += 1
+        except ProcessLookupError:
+            break
+        except PermissionError:
+            dead_pid += 1
+
+    store = LemmataRunStore(tmp_path)
+    store.log_run(
+        RunCard(
+            run_id="run-sidecar",
+            name="sidecar_run",
+            status=RunStatus.RUNNING,
+            tags=["track_run_wrapper"],
+            progress=RunProgress(state="running", pid=dead_pid, elapsed_seconds=0.0),
+        )
+    )
+    store.log_run(
+        RunCard(
+            run_id="run-remote",
+            name="remote_run",
+            status=RunStatus.RUNNING,
+            host="other-cluster-node.invalid",
+            tags=["track_run_wrapper"],
+            progress=RunProgress(state="running", pid=dead_pid, elapsed_seconds=5.0),
+        )
+    )
+    sidecar = tmp_path / ".lemmata" / "progress" / "run-sidecar.json"
+    sidecar.parent.mkdir(parents=True, exist_ok=True)
+    sidecar.write_text(
+        json.dumps(
+            {
+                "run_id": "run-sidecar",
+                "state": "running",
+                "pid": dead_pid,
+                "elapsed_seconds": 47.25,
+                "stage": "Grid refinement",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    reconciled = reconcile_stale_running_runs(tmp_path)
+    assert reconciled == ["run-sidecar"]
+    sc_card = store.get_run("run-sidecar")
+    rem_card = store.get_run("run-remote")
+    assert sc_card is not None and sc_card.status == RunStatus.CANCELLED
+    assert sc_card.runtime_seconds == pytest.approx(47.25)
+    assert sc_card.progress is not None and sc_card.progress.stage == "Grid refinement"
+    sidecar_after = json.loads(sidecar.read_text(encoding="utf-8"))
+    assert sidecar_after["state"] == "cancelled" and sidecar_after["pid"] is None
+    assert rem_card is not None and rem_card.status == RunStatus.RUNNING
+
+    # 4. SIGTERM terminates bash -c child process group cleanly without hanging
+    sleeper = scripts / "sleep_child.py"
+    sleeper.write_text(
+        "import time\nprint('child_ready', flush=True)\ntime.sleep(30)\n",
+        encoding="utf-8",
+    )
+    proc = subprocess.Popen(
+        [
+            _resolve_lemmata_cli(),
+            "track",
+            "run-bash-term",
+            "--study",
+            "Bash Term",
+            "--no-curate",
+            "--",
+            "bash",
+            "-c",
+            f"{shlex.quote(sys.executable)} {shlex.quote(str(sleeper))} && echo done",
+        ],
+        cwd=tmp_path,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+    )
+    try:
+        assert proc.stdout is not None
+        saw = False
+        for _ in range(50):
+            line = proc.stdout.readline()
+            if "child_ready" in line:
+                saw = True
+                break
+        assert saw
+        proc.send_signal(signal.SIGTERM)
+        rc_term = proc.wait(timeout=5)
+        assert rc_term == 128 + signal.SIGTERM
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=5)
+    bt_card = store.get_run("run-bash-term")
+    assert bt_card is not None and bt_card.status == RunStatus.CANCELLED
 
 

@@ -115,8 +115,7 @@ _FILE_REF_RE = re.compile(
 )
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 
-_CURATOR_SYSTEM_PROMPT = r"""\
-You are Lemmata's Knowledge Map Curator (Graph & Prose Mode) for computational and
+_CURATOR_SYSTEM_PROMPT = r"""You are Lemmata's Knowledge Map Curator (Graph & Prose Mode) for computational and
 theoretical physics. Given an incremental EvidenceBundle (tracked Lab Notes under
 `lemmata/notes/`, recent turns, newly logged simulation RunCards, passing
 VerificationReceipts, modified figures, existing claims, and ruled-out backtracks),
@@ -187,8 +186,9 @@ Rules:
      Cluster B also depends on Cluster A).
 
 5. Readability & physics voice:
-   - Write in plain standard physics prose with clean single-backslash LaTeX (`$...$`,
-     `$$...$$`, `\frac`, `\cos`, `\ge` — never double-escaped `\\frac`); define
+   - Write in plain standard physics prose with clean single-backslash LaTeX after JSON
+     decoding (`$...$`, `$$...$$`, `\frac`, `\cos`, `\ge` — one JSON escape `\\frac`, never
+     double-escaped `\\\\frac`); define
      domain jargon, coined shorthand, and non-obvious metrics on first use; never leak raw
      code identifiers, tool names, `.lemmata/` paths, or UUIDs into titles, prose, or regime.
    - Write concise sentence-case `Subject + verb` titles (<= 68 chars) that state the result
@@ -754,7 +754,9 @@ def run_stage_a(
         # 2. Discover runs, receipts, figures, and tracked Lab Notes
         all_runs = _discover_workspace_runs(root)
         curatable_runs = [
-            r for r in all_runs if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING}
+            r
+            for r in all_runs
+            if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.CANCELLED}
         ]
         seen_run_ids = set(state.last_run_ids)
         new_runs = [r for r in curatable_runs if r.run_id not in seen_run_ids]
@@ -912,15 +914,26 @@ def run_stage_a(
         observed_backtracks_sha256: str | None = state.last_backtracks_sha256
         if bt_file.is_file():
             try:
+                bt_rel_str = (
+                    bt_file.resolve().relative_to(root.resolve()).as_posix()
+                    if bt_file.resolve().is_relative_to(root.resolve())
+                    else bt_file.name
+                )
                 for entry in load_backtracks(bt_file):
-                    backtracks_digest.append(
-                        {
-                            "id": entry.id,
-                            "title": entry.title,
-                            "regime": entry.regime,
-                            "reason_ruled_out": entry.reason_ruled_out,
-                        }
-                    )
+                    item: dict[str, Any] = {
+                        "id": entry.id,
+                        "title": entry.title,
+                        "regime": entry.regime,
+                        "reason_ruled_out": entry.reason_ruled_out,
+                        "source_file": bt_rel_str,
+                    }
+                    if entry.hypothesis:
+                        item["hypothesis"] = entry.hypothesis
+                    if entry.evidence_refs:
+                        item["evidence_refs"] = list(entry.evidence_refs)
+                    if entry.reconsider_when:
+                        item["reconsider_when"] = entry.reconsider_when
+                    backtracks_digest.append(item)
                 if backtracks_digest:
                     observed_backtracks_sha256 = hashlib.sha256(bt_file.read_bytes()).hexdigest()
             except Exception as exc:
@@ -1852,6 +1865,18 @@ def _apply_update_to_existing(
 
 def _sanitize_proposal_latex(proposal: ClaimProposalDelta) -> ClaimProposalDelta:
     """Normalize double-escaped LaTeX and stray prose escapes on a proposed claim delta."""
+    sanitized_artifacts = [
+        art.model_copy(
+            update={
+                "label": normalize_double_escaped_latex(
+                    normalize_prose_escapes(art.label, single_line=True)
+                )
+            }
+        )
+        if art.label
+        else art
+        for art in proposal.artifacts
+    ]
     return proposal.model_copy(
         update={
             "title": normalize_double_escaped_latex(
@@ -1869,6 +1894,10 @@ def _sanitize_proposal_latex(proposal: ClaimProposalDelta) -> ClaimProposalDelta
             "priority_rationale": normalize_double_escaped_latex(
                 normalize_prose_escapes(proposal.priority_rationale, single_line=True)
             ),
+            "rationale": normalize_double_escaped_latex(
+                normalize_prose_escapes(proposal.rationale, single_line=True)
+            ),
+            "artifacts": sanitized_artifacts,
             "regime": {
                 k: normalize_double_escaped_latex(v) if isinstance(v, str) else v
                 for k, v in normalize_regime_values(proposal.regime).items()
@@ -1879,24 +1908,30 @@ def _sanitize_proposal_latex(proposal: ClaimProposalDelta) -> ClaimProposalDelta
 
 def _next_sibling_claim_id(base_id: str, taken_ids: set[str]) -> str:
     """Allocate a collision-free filename-safe sibling claim ID (<= 16 chars)."""
+    taken_lower = {t.lower() for t in taken_ids}
     m = re.match(r"^(.*?)(\d+)$", base_id)
     if m:
         prefix, digits = m.group(1), m.group(2)
         num = int(digits) + 1
         width = len(digits)
         while True:
-            cand = f"{prefix}{num:0{width}d}"
-            if len(cand) > 16:
-                prefix = prefix[: max(1, 16 - len(f"{num:0{width}d}"))]
-                cand = f"{prefix}{num:0{width}d}"
-            if cand not in taken_ids:
+            num_str = f"{num:0{width}d}"
+            trimmed_prefix = prefix[: max(0, 16 - len(num_str))]
+            cand = f"{trimmed_prefix}{num_str}"
+            if len(cand) <= 16 and cand.lower() not in taken_lower:
                 return cand
             num += 1
     for suffix in "bcdefghijklmnopqrstuvwxyz":
         cand = f"{base_id[:15]}{suffix}"
-        if cand not in taken_ids:
+        if cand.lower() not in taken_lower:
             return cand
-    return _sanitize_claim_id(f"{base_id}_alt", str(len(taken_ids)))
+    counter = 2
+    while True:
+        suffix = f"_{counter}"
+        cand = f"{base_id[: max(1, 16 - len(suffix))]}{suffix}"
+        if cand.lower() not in taken_lower:
+            return cand
+        counter += 1
 
 
 def apply_curation_delta(
@@ -1998,24 +2033,27 @@ def apply_curation_delta(
         nodes_by_id, edges_by_source, _ = kg._load_graph_snapshot()
         remapped_ids: dict[str, str] = {}
         created_in_this_pass: set[str] = set()
+        colliding_raw_ids: set[str] = set()
         conv_sha = eff_evidence.conventions_sha256 if eff_evidence is not None else None
 
         # 1. Process new_claims
         for raw_proposal in delta.new_claims:
             proposal = _sanitize_proposal_latex(raw_proposal)
             safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
+            reassigned_collision = False
             if safe_id in created_in_this_pass and safe_id in nodes_by_id:
                 existing_same = nodes_by_id[safe_id]
-                prop_text = f"{proposal.title} {proposal.statement}".strip()
-                exist_text = f"{existing_same.title} {existing_same.statement}".strip()
-                if jaccard_similarity(prop_text, exist_text) < JACCARD_DEDUP_THRESHOLD:
+                if _find_jaccard_duplicate(proposal, [existing_same]) is None:
                     new_id = _next_sibling_claim_id(safe_id, set(nodes_by_id.keys()))
                     report.warnings.append(
                         f"Reassigned colliding in-pass claim ID '{safe_id}' -> '{new_id}' "
                         "to preserve distinct finding"
                     )
+                    colliding_raw_ids.add(proposal.id)
                     safe_id = new_id
-            remapped_ids[proposal.id] = safe_id
+                    reassigned_collision = True
+            if not reassigned_collision:
+                remapped_ids.setdefault(proposal.id, safe_id)
 
             validated_arts, stripped = _validate_artifacts_for_claim(
                 root, safe_id, proposal.artifacts, known_run_ids, report.warnings
@@ -2087,7 +2125,8 @@ def apply_curation_delta(
             # Jaccard deduplication against existing + newly created claims
             dup = _find_jaccard_duplicate(proposal, list(nodes_by_id.values()))
             if dup is not None:
-                remapped_ids[proposal.id] = dup.id
+                if proposal.id not in colliding_raw_ids:
+                    remapped_ids[proposal.id] = dup.id
                 remapped_ids[safe_id] = dup.id
                 dup_effective_status = effective_status
 
@@ -2150,6 +2189,11 @@ def apply_curation_delta(
         # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
         for raw_proposal in delta.update_claims:
             proposal = _sanitize_proposal_latex(raw_proposal)
+            if proposal.id in colliding_raw_ids:
+                report.warnings.append(
+                    f"Ambiguous update_claims reference to colliding in-pass ID '{proposal.id}'; "
+                    f"resolved to '{remapped_ids.get(proposal.id, proposal.id)}'"
+                )
             target_id = remapped_ids.get(proposal.id, proposal.id)
             existing = nodes_by_id.get(target_id)
             if existing is None:
@@ -2162,11 +2206,39 @@ def apply_curation_delta(
                 root, existing.id, proposal.artifacts, known_run_ids, report.warnings
             )
             report.stripped_artifacts += stripped
-            if eff_evidence is not None and len(eff_evidence.lab_notes) == 1:
+            is_substantive_content_edit = bool(
+                proposal.append_statement.strip()
+                or (
+                    proposal.statement.strip()
+                    and proposal.statement.strip() != existing.statement.strip()
+                )
+                or (
+                    proposal.summary.strip()
+                    and proposal.summary.strip() != existing.summary.strip()
+                )
+            )
+            is_retirement_edit = (
+                proposal.priority == ClaimPriority.ARCHIVED
+                or proposal.status
+                in {
+                    EpistemicStatus.SUPERSEDED,
+                    EpistemicStatus.REFUTED,
+                    EpistemicStatus.QUARANTINED,
+                }
+            )
+            if (
+                not validated_arts
+                and is_substantive_content_edit
+                and not is_retirement_edit
+                and eff_evidence is not None
+                and len(eff_evidence.lab_notes) == 1
+            ):
                 sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
                 if sole_note_rel is not None:
                     already_linked = any(
-                        a.file == sole_note_rel for a in (*validated_arts, *existing.artifacts)
+                        (resolve_workspace_file(root, a.file) or a.file) == sole_note_rel
+                        for a in existing.artifacts
+                        if a.file
                     )
                     if not already_linked:
                         validated_arts = _merge_artifacts(
@@ -2231,6 +2303,13 @@ def apply_curation_delta(
         protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
         superseded_targets: set[str] = set()
         for edge_prop in delta.new_edges:
+            if edge_prop.source in colliding_raw_ids or edge_prop.target in colliding_raw_ids:
+                report.warnings.append(
+                    f"Ambiguous edge reference involving colliding in-pass ID "
+                    f"({edge_prop.source} -[{edge_prop.kind.value}]-> {edge_prop.target}); "
+                    f"resolved to {remapped_ids.get(edge_prop.source, edge_prop.source)} -> "
+                    f"{remapped_ids.get(edge_prop.target, edge_prop.target)}"
+                )
             src = remapped_ids.get(edge_prop.source, edge_prop.source)
             tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
             if src == tgt:
@@ -2274,6 +2353,9 @@ def apply_curation_delta(
 
             if edge_key in existing_edge_keys:
                 continue
+            clean_edge_note = normalize_double_escaped_latex(
+                normalize_prose_escapes(edge_prop.note, single_line=True)
+            )
             if src not in created_or_updated:
                 is_prot, _ = is_claim_protected(
                     nodes_by_id[src], cur_state.curator_last_semantic_sha256
@@ -2286,7 +2368,7 @@ def apply_curation_delta(
                             "target": tgt,
                             "kind": edge_prop.kind.value,
                             "valence": float(edge_prop.valence),
-                            "note": edge_prop.note,
+                            "note": clean_edge_note,
                         }
                     )
                     existing_edge_keys.add(edge_key)
@@ -2296,9 +2378,7 @@ def apply_curation_delta(
                     target=tgt,
                     kind=edge_prop.kind,
                     valence=float(edge_prop.valence),
-                    note=normalize_double_escaped_latex(
-                        normalize_prose_escapes(edge_prop.note, single_line=True)
-                    ),
+                    note=clean_edge_note,
                 )
             kg.add_edge(edge, actor="curator", expected_markdown_sha256=expected_hashes.get(src) or "absent")
             source_edges = [e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key]
@@ -2398,7 +2478,9 @@ def _update_and_save_state(
         )
     else:
         curatable_runs = [
-            r for r in workspace_runs if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING}
+            r
+            for r in workspace_runs
+            if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.CANCELLED}
         ]
         state.last_run_ids = _dedupe_ordered(
             [*state.last_run_ids, *(r.run_id for r in curatable_runs)]
@@ -2408,6 +2490,11 @@ def _update_and_save_state(
         )
         state.last_figure_mtimes.update(_discover_workspace_figures(root))
         state.last_note_sha256 = {n.path: n.sha256 for n in discover_lab_notes(root)}
+        bt_path = root / load_lemmata_config(workspace_config_path(root)).paths.backtracks_file
+        if bt_path.is_file():
+            with contextlib.suppress(Exception):
+                if load_backtracks(bt_path):
+                    state.last_backtracks_sha256 = hashlib.sha256(bt_path.read_bytes()).hexdigest()
 
     if evidence is not None and evidence.conventions_sha256 is not None:
         state.last_conventions_sha256 = evidence.conventions_sha256

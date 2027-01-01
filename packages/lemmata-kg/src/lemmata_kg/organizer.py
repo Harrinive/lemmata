@@ -427,8 +427,13 @@ _SCAFFOLD_ROOT_FILES = frozenset(
         "license.txt",
         "changelog.md",
         "task.md",
+        "task.txt",
         "instruction.md",
+        "instructions.md",
+        "instruction.txt",
+        "instructions.txt",
         "prompt.md",
+        "prompt.txt",
     }
 )
 _SCAFFOLD_STARTER_FILES = frozenset({"notebooks/inspect_sweep.py"})
@@ -1774,7 +1779,7 @@ def _find_section_cycle_labels(
     nodes: list[ClaimNode],
     edges: list[KnowledgeEdge],
 ) -> list[str]:
-    """Find causal cycles after grouping the claims shown by default in the Knowledge Map."""
+    """Find inter-section causal cycles across active non-question claims."""
     sections_by_claim: dict[str, str] = {}
     labels_by_section: dict[str, str] = {}
     for node in nodes:
@@ -2975,19 +2980,26 @@ def analyze_knowledge_graph(
             pending_draft_ids = [
                 cid for cid in epistemic_tension_ids if cid not in severe_tension_ids
             ]
-            suffix = (
-                f" ({len(severe_tension_ids)} stale/refuted/quarantined, "
-                f"{len(pending_draft_ids)} unverified draft)"
-                if pending_draft_ids
-                else ""
-            )
-            issues.append(
-                f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims){suffix}: "
-                f"{', '.join(epistemic_tension_ids)}."
-            )
+            if pending_draft_ids:
+                issues.append(
+                    f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims: "
+                    f"stale/refuted/quarantined={', '.join(severe_tension_ids)}; "
+                    f"unverified draft={', '.join(pending_draft_ids)})."
+                )
+            else:
+                issues.append(
+                    f"Epistemic tension in core support cone ({len(epistemic_tension_ids)} unresolved/flagged claims): "
+                    f"{', '.join(epistemic_tension_ids)}."
+                )
         else:
+            has_questions = any(
+                nodes_by_id[cid].kind == ClaimKind.QUESTION for cid in epistemic_tension_ids
+            )
+            label = (
+                "Unverified draft/question items" if has_questions else "Unverified draft claims"
+            )
             issues.append(
-                f"Unverified draft claims in core support cone ({len(epistemic_tension_ids)} awaiting verification or review): "
+                f"{label} in core support cone ({len(epistemic_tension_ids)} awaiting verification or review): "
                 f"{', '.join(epistemic_tension_ids)}."
             )
     if misprioritized_archived_ids:

@@ -1610,6 +1610,8 @@ def curate_cmd(
         typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
     elif report.skipped:
         typer.echo(f"Curation skipped ({report.skip_reason or 'no_substantive_evidence'}).")
+        for warn in report.warnings:
+            typer.echo(f"Warning: {warn}", err=True)
     else:
         typer.echo(
             f"Curated ({report.backend_used}): "
@@ -1618,6 +1620,8 @@ def curate_cmd(
             f"+{report.created_edges}/-{report.removed_edges} edges, "
             f"{len(report.proposals_created)} proposals."
         )
+        for warn in report.warnings:
+            typer.echo(f"Warning: {warn}", err=True)
 
 
 @app.command("polish-figures")
@@ -1733,20 +1737,29 @@ def note_cmd(
     if body is not None and body_file is not None:
         raise typer.BadParameter("Specify either --body or --body-file, not both.")
     if body_file is not None:
-        note_body = body_file.expanduser().read_text(encoding="utf-8")
+        resolved_body_file = body_file.expanduser()
+        if not resolved_body_file.is_file():
+            typer.echo(f"Error: --body-file does not exist or is not a file: {body_file}", err=True)
+            raise typer.Exit(code=1)
+        try:
+            note_body = resolved_body_file.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            typer.echo(f"Error: failed to read --body-file {body_file}: {exc}", err=True)
+            raise typer.Exit(code=1) from exc
     elif body == "-":
         note_body = sys.stdin.read()
     elif body is not None:
         note_body = body
-    elif not sys.stdin.isatty():
-        note_body = sys.stdin.read()
     else:
-        raise typer.BadParameter("Provide --body, --body-file, or pipe Markdown on stdin.")
+        raise typer.BadParameter("Provide --body (use '-' for stdin) or --body-file.")
 
     ws = workspace.expanduser().resolve()
+    if not ws.is_dir():
+        typer.echo(f"Error: workspace directory does not exist: {ws}", err=True)
+        raise typer.Exit(code=1)
     try:
         written = write_lab_note(ws, slug=slug, title=title, body=note_body, overwrite=overwrite)
-    except (ValueError, FileExistsError) as exc:
+    except (ValueError, FileExistsError, OSError) as exc:
         typer.echo(f"Error: {exc}", err=True)
         raise typer.Exit(code=1) from exc
 
@@ -1801,8 +1814,22 @@ def backtrack_cmd(
     """Append a structured negative result entry to `lemmata/BACKTRACKS.md`."""
     import re
 
-    from lemmata_core import BACKTRACKS_REL, BacktrackEntry, append_backtrack, load_backtracks
+    from lemmata_core import (
+        BACKTRACKS_REL,
+        LOCAL_STATE_DIR,
+        BacktrackEntry,
+        append_backtrack,
+        file_lock,
+        load_backtracks,
+    )
     from lemmata_kg import trigger_async_curation
+
+    clean_title = re.sub(r"\s+", " ", title).strip()
+    clean_reason = reason.strip()
+    if not clean_title:
+        raise typer.BadParameter("--title must not be empty.", param_hint="--title")
+    if not clean_reason:
+        raise typer.BadParameter("--reason must not be empty.", param_hint="--reason")
 
     parsed_regime: dict[str, Any] = {}
     if regime is not None and regime.strip():
@@ -1815,28 +1842,59 @@ def backtrack_cmd(
         parsed_regime = raw_regime
 
     ws = workspace.expanduser().resolve()
+    if not ws.is_dir():
+        typer.echo(f"Error: workspace directory does not exist: {ws}", err=True)
+        raise typer.Exit(code=1)
     bt_path = ws / BACKTRACKS_REL
-    if entry_id and entry_id.strip():
-        safe_entry_id = entry_id.strip()
-    else:
+
+    with file_lock(ws / LOCAL_STATE_DIR / "backtracks"):
+        existing_ids: set[str] = set()
         max_num = 0
-        with contextlib.suppress(Exception):
+        try:
             for existing in load_backtracks(bt_path):
-                m = re.match(r"^BT-(\d+)$", existing.id, re.IGNORECASE)
+                existing_ids.add(existing.id.strip().lower())
+                m = re.match(r"^BT-(\d+)$", existing.id.strip(), re.IGNORECASE)
                 if m:
                     max_num = max(max_num, int(m.group(1)))
-        safe_entry_id = f"BT-{max_num + 1:03d}"
+        except Exception:
+            if bt_path.is_file():
+                raw_bt = bt_path.read_text(encoding="utf-8", errors="ignore")
+                for m_head in re.finditer(r"^##\s+\[([^\]]+)\]", raw_bt, re.MULTILINE):
+                    eid = m_head.group(1).strip()
+                    existing_ids.add(eid.lower())
+                    m_num = re.match(r"^BT-(\d+)$", eid, re.IGNORECASE)
+                    if m_num:
+                        max_num = max(max_num, int(m_num.group(1)))
+                for m_id in re.finditer(r"^\s*id:\s*['\"]?([^'\"\r\n]+)['\"]?\s*$", raw_bt, re.MULTILINE):
+                    eid = m_id.group(1).strip()
+                    existing_ids.add(eid.lower())
+                    m_num = re.match(r"^BT-(\d+)$", eid, re.IGNORECASE)
+                    if m_num:
+                        max_num = max(max_num, int(m_num.group(1)))
 
-    entry = BacktrackEntry(
-        id=safe_entry_id,
-        title=title.strip(),
-        regime=parsed_regime,
-        hypothesis=hypothesis.strip(),
-        reason_ruled_out=reason.strip(),
-        evidence_refs=[e.strip() for e in (evidence or []) if e.strip()],
-        reconsider_when=reconsider.strip(),
-    )
-    append_backtrack(bt_path, entry)
+        if entry_id is not None and entry_id.strip():
+            safe_entry_id = entry_id.strip()
+            if any(ch in safe_entry_id for ch in ("\n", "\r", "[", "]")) or re.search(r"\s", safe_entry_id):
+                raise typer.BadParameter(
+                    "--id must not contain whitespace, newlines, or brackets.",
+                    param_hint="--id",
+                )
+            if safe_entry_id.lower() in existing_ids:
+                typer.echo(f"Error: backtrack entry '{safe_entry_id}' already exists.", err=True)
+                raise typer.Exit(code=1)
+        else:
+            safe_entry_id = f"BT-{max_num + 1:03d}"
+
+        entry = BacktrackEntry(
+            id=safe_entry_id,
+            title=clean_title,
+            regime=parsed_regime,
+            hypothesis=hypothesis.strip(),
+            reason_ruled_out=clean_reason,
+            evidence_refs=[e.strip() for e in (evidence or []) if e.strip()],
+            reconsider_when=reconsider.strip(),
+        )
+        append_backtrack(bt_path, entry)
     scheduled = False if no_curate else trigger_async_curation(ws, reason="backtrack")
     if json_out:
         typer.echo(

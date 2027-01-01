@@ -13,14 +13,22 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+_fcntl: Any
+try:
+    import fcntl as _fcntl
+except ImportError:
+    _fcntl = None
 
 MILESTONE_BUCKETS: tuple[int, ...] = (18, 48)
 MILESTONE_WALL_SECONDS: dict[int, float] = {18: 900.0, 48: 1800.0}
@@ -180,7 +188,10 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
         raw_first = entry.get("first_seen_epoch")
         first_seen = (
             float(raw_first)
-            if isinstance(raw_first, (int, float)) and not isinstance(raw_first, bool) and raw_first > 0
+            if isinstance(raw_first, (int, float))
+            and not isinstance(raw_first, bool)
+            and math.isfinite(float(raw_first))
+            and float(raw_first) > 0
             else now
         )
         return {
@@ -253,6 +264,58 @@ def handle_post_tool(payload: dict[str, Any]) -> dict[str, Any]:
     return {}
 
 
+@contextlib.contextmanager
+def _state_lock(path: Path) -> Iterator[None]:
+    lock_path = path.parent / f".{path.name}.lock"
+    fh = None
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        fh = lock_path.open("a+", encoding="utf-8")
+        if _fcntl is not None:
+            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+    except OSError:
+        if fh is not None:
+            with contextlib.suppress(OSError):
+                fh.close()
+        fh = None
+    try:
+        yield
+    finally:
+        if fh is not None:
+            with contextlib.suppress(OSError):
+                if _fcntl is not None:
+                    _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
+                fh.close()
+
+
+def _has_nonempty_regular_file(path: Path) -> bool:
+    try:
+        return not path.is_symlink() and path.is_file() and path.stat().st_size > 0
+    except OSError:
+        return False
+
+
+def _has_nonempty_markdown_under(directory: Path, ws: Path, *, ignore_readme: bool = False) -> bool:
+    if not directory.is_dir() or directory.is_symlink():
+        return False
+    for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "node_modules"]
+        for fname in filenames:
+            if not fname.lower().endswith(".md") or fname.startswith("."):
+                continue
+            if ignore_readme and fname.lower() == "readme.md":
+                continue
+            fpath = Path(dirpath) / fname
+            if not _has_nonempty_regular_file(fpath):
+                continue
+            try:
+                if fpath.resolve().is_relative_to(ws):
+                    return True
+            except OSError:
+                continue
+    return False
+
+
 def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     if _is_nested_lemmata_role():
         return {}
@@ -266,52 +329,56 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     now = time.time()
     conv_id = str(payload.get("conversationId") or "default")
     state_path = _state_file_path(ws, payload, conv_id)
-    conv_state = _load_conv_state(state_path, conv_id, now=now)
-
-    prev_count = int(conv_state["count"])
-    prev_last = int(conv_state["last_invocation_num"])
-    first_seen = float(conv_state["first_seen_epoch"])
-    eff_count = prev_count + (inv_raw - prev_last) if inv_raw > prev_last else prev_count + 1
-    conv_state["count"] = eff_count
-    conv_state["last_invocation_num"] = inv_raw
-    conv_state["first_seen_epoch"] = first_seen
-
-    elapsed = max(0.0, now - first_seen)
-    fired = set(conv_state["fired"])
 
     notes_dir = ws / "lemmata" / "notes"
-    has_notes = notes_dir.is_dir() and any(notes_dir.rglob("*.md"))
-    has_root_progress = (ws / "progress.md").is_file()
-    has_root_notes_md = (ws / "notes.md").is_file()
-    has_root_notes_dir = (ws / "notes").is_dir() and any((ws / "notes").rglob("*.md"))
-    has_root_backtracks = (ws / "BACKTRACKS.md").is_file()
+    has_notes = _has_nonempty_markdown_under(notes_dir, ws)
+    has_root_progress = _has_nonempty_regular_file(ws / "progress.md")
+    has_root_notes_md = _has_nonempty_regular_file(ws / "notes.md")
+    has_root_notes_dir = _has_nonempty_markdown_under(ws / "notes", ws, ignore_readme=True)
+    has_root_backtracks = _has_nonempty_regular_file(ws / "BACKTRACKS.md")
 
     bucket: int | None = None
-    if (
-        (eff_count >= MILESTONE_BUCKETS[1] or elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]])
-        and MILESTONE_BUCKETS[1] not in fired
-        and not has_notes
-    ):
-        bucket = MILESTONE_BUCKETS[1]
-    elif (
-        (eff_count >= MILESTONE_BUCKETS[0] or elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[0]])
-        and MILESTONE_BUCKETS[0] not in fired
-        and not has_notes
-    ):
-        bucket = MILESTONE_BUCKETS[0]
+    with _state_lock(state_path):
+        conv_state = _load_conv_state(state_path, conv_id, now=now)
 
-    if bucket is None:
+        prev_count = int(conv_state["count"])
+        prev_last = int(conv_state["last_invocation_num"])
+        first_seen = float(conv_state["first_seen_epoch"])
+        eff_count = prev_count + (inv_raw - prev_last) if inv_raw > prev_last else prev_count + 1
+        conv_state["count"] = eff_count
+        conv_state["last_invocation_num"] = inv_raw
+        conv_state["first_seen_epoch"] = first_seen
+
+        elapsed = max(0.0, now - first_seen)
+        fired = set(conv_state["fired"])
+
+        wall_eligible = eff_count >= 2
+        hit_high = eff_count >= MILESTONE_BUCKETS[1] or (
+            wall_eligible
+            and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
+            and MILESTONE_BUCKETS[0] in fired
+        )
+        hit_low = eff_count >= MILESTONE_BUCKETS[0] or (
+            wall_eligible and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[0]]
+        )
+
+        if hit_high and MILESTONE_BUCKETS[1] not in fired and not has_notes:
+            bucket = MILESTONE_BUCKETS[1]
+        elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
+            bucket = MILESTONE_BUCKETS[0]
+
+        if bucket is None:
+            _save_conv_state(state_path, conv_id, conv_state)
+            return {}
+
+        for b in MILESTONE_BUCKETS:
+            if b <= bucket:
+                fired.add(b)
+        conv_state["fired"] = sorted(fired)
         _save_conv_state(state_path, conv_id, conv_state)
-        return {}
-
-    for b in MILESTONE_BUCKETS:
-        if b <= bucket:
-            fired.add(b)
-    conv_state["fired"] = sorted(fired)
-    _save_conv_state(state_path, conv_id, conv_state)
 
     extras: list[str] = []
-    if has_root_progress and not has_notes:
+    if has_root_progress:
         extras.append(
             "Detected root `progress.md`; move milestone summaries into `lemmata/notes/` so the live Knowledge Map updates."
         )

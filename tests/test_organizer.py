@@ -2662,6 +2662,20 @@ def test_audit_iteration3_calibration_question_cycles_small_core_task_md_and_dra
     assert any("Unverified draft claims in core support cone" in i for i in audit.issues)
     assert not any(i.startswith("Epistemic tension in core support cone") for i in audit.issues)
 
+    # Boundary check: 4/8 core (50% with core_count > 3) DOES trigger priority_inflation,
+    # and mixed severe + draft epistemic tension distinguishes severe vs draft IDs
+    (tmp_path / "docs").mkdir(exist_ok=True)
+    (tmp_path / "docs" / "task.md").write_text("# Subdir task notes\n", encoding="utf-8")
+    l03 = eng.get_node("L-03")
+    c02 = eng.get_node("C-02")
+    assert l03 is not None and c02 is not None
+    eng.upsert_node(l03.model_copy(update={"priority": ClaimPriority.CORE}), actor="user")
+    eng.upsert_node(c02.model_copy(update={"status": EpistemicStatus.STALE}), actor="user")
+    audit2 = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert audit2.priority_inflation is True
+    assert any("stale/refuted/quarantined=C-02" in i and "unverified draft=" in i for i in audit2.issues)
+    assert any("docs/task" in f or f == "task" for f in audit2.uncovered_families)
+
 
 
 

@@ -422,3 +422,90 @@ def test_agy_hooks_segment_reset_wall_clock_has_runs_and_split_brain(
         }
     )
     assert "injectSteps" in clk48
+
+
+@pytest.mark.unit
+def test_agy_hooks_idle_pause_legacy_state_and_stream_json_dedup(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lemmata_core import parse_agent_stream_json
+
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+
+    # 1. Idle pause > 1800s between turn 1 and turn 2 fires bucket 18 first (does not burn 48 too)
+    proj = tmp_path / "ws_idle"
+    init_physics_project(proj)
+    # 0-byte or hidden files in lemmata/notes/ must NOT suppress milestone nudges
+    (proj / "lemmata" / "notes" / "empty.md").write_text("", encoding="utf-8")
+    (proj / "lemmata" / "notes" / ".hidden.md").write_text("# Hidden\n", encoding="utf-8")
+    art = tmp_path / "art_idle"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_idle", "artifactDirectoryPath": str(art), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 4000.0)
+    first_nudge = mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_idle", "artifactDirectoryPath": str(art), "invocationNum": 2}
+    )
+    assert "injectSteps" in first_nudge
+    # Next turn can still fire bucket 48 instead of having both buckets burned simultaneously
+    second_nudge = mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_idle", "artifactDirectoryPath": str(art), "invocationNum": 3}
+    )
+    assert "injectSteps" in second_nudge
+
+    # 2. Legacy list[int] state file migrates cleanly without losing fired buckets
+    state_file = art / "scratch" / "lemmata_hook_state.json"
+    state_file.write_text(json.dumps({"c_legacy": [18]}), encoding="utf-8")
+    monkeypatch.setattr(mod.time, "time", lambda: 5000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_legacy", "artifactDirectoryPath": str(art), "invocationNum": 18}
+    ) == {}
+
+    # 3. parse_agent_stream_json prefers authoritative event=result and dedups step_update by step_index
+    stream = "\n".join(
+        [
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_index": 1,
+                        "step_type": "planner_response",
+                        "state": "RUNNING",
+                        "text": "Inspecting plot...",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_index": 1,
+                        "step_type": "planner_response",
+                        "state": "DONE",
+                        "text": "Inspecting plot...",
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "result",
+                    "result": {"status": "SUCCESS", "response": "Polished 2 figures cleanly."},
+                }
+            ),
+        ]
+    )
+    text, _ = parse_agent_stream_json(stream)
+    assert text == "Polished 2 figures cleanly."
+
+    # Without event=result, step_update snapshots deduplicate in-place by step_index
+    step_only = "\n".join(stream.splitlines()[:2])
+    text_step_only, _ = parse_agent_stream_json(step_only)
+    assert text_step_only == "Inspecting plot..."
+
+    # Top-level response fallback when result dict omits response
+    top_resp = json.dumps({"event": "result", "result": {"status": "SUCCESS"}, "response": "Top-level."})
+    assert parse_agent_stream_json(top_resp)[0] == "Top-level."

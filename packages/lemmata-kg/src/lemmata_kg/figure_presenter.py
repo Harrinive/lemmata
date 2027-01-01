@@ -14,6 +14,7 @@ from lemmata_core import (
     AgentBackend,
     AgentRunner,
     build_agent_command,
+    clean_figure_caption,
     default_agy_model,
     load_lemmata_config,
     parse_agent_stream_json,
@@ -34,9 +35,14 @@ _IMMUTABLE_DATA_SUFFIXES = frozenset(
     {".h5", ".hdf5", ".npz", ".npy", ".csv", ".tsv", ".ckpt", ".jld2"}
 )
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp", ".pdf"})
+_UNATTACHED_DISK_FIGURE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp"})
 _IGNORED_DIRS = frozenset(
     {".git", ".venv", ".lemmata", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
 )
+_UNATTACHED_SKIP_DIRS = _IGNORED_DIRS | frozenset(
+    {".agents", "lemmata", "build", "dist", "out", "docs", "paper", "manuscript", "literature", "references"}
+)
+_PLOTTING_SIGNALS = ("savefig", "matplotlib", "plt.", "plotly", "altair", "bokeh")
 _DEFAULT_SKILL_REL = Path("plugins/lemmata/skills/lemmata/figure-polish.md")
 
 
@@ -150,11 +156,20 @@ def collect_figure_polish_targets(
     """Collect `(target_figures, target_scripts, claim_figure_map, uncaptioned_figures)`."""
     root = Path(workspace_root).expanduser().resolve()
     eng = KnowledgeGraphEngine(root)
+    all_nodes = eng.list_nodes()
     nodes = [
         n
-        for n in eng.list_nodes()
+        for n in all_nodes
         if n.status.value not in {"superseded", "refuted", "quarantined"}
     ]
+    retired_figs: set[str] = set()
+    for n in all_nodes:
+        if n.status.value in {"superseded", "refuted", "quarantined"} or n.priority.value == "archived":
+            for art in n.artifacts:
+                if art.file:
+                    rel_ret = resolve_workspace_file(root, art.file)
+                    if rel_ret is not None and Path(rel_ret).suffix.lower() in _FIGURE_SUFFIXES:
+                        retired_figs.add(rel_ret)
     if claim_id:
         nodes = [n for n in nodes if n.id == claim_id]
 
@@ -163,6 +178,7 @@ def collect_figure_polish_targets(
     figures: list[str] = []
     scripts: list[str] = []
     uncaptioned: list[str] = []
+    active_captioned_figs: set[str] = set()
 
     def _add_unique(bucket: list[str], item: str) -> None:
         if item and item not in bucket:
@@ -180,8 +196,10 @@ def collect_figure_polish_targets(
             if suffix in _FIGURE_SUFFIXES:
                 _add_unique(node_figs, rel)
                 _add_unique(figures, rel)
-                has_cap = bool((art.label or "").strip()) or bool(registry_captions.get(rel))
-                if not has_cap:
+                has_cap = bool(clean_figure_caption(art.label, rel)) or bool(registry_captions.get(rel))
+                if has_cap:
+                    active_captioned_figs.add(rel)
+                else:
                     _add_unique(uncaptioned, rel)
             elif suffix == ".py":
                 _add_unique(scripts, rel)
@@ -207,7 +225,7 @@ def collect_figure_polish_targets(
                 rel = resolve_workspace_file(root, fig)
                 if rel is not None and Path(rel).suffix.lower() in _FIGURE_SUFFIXES:
                     _add_unique(figures, rel)
-                    if not registry_captions.get(rel):
+                    if not registry_captions.get(rel) and rel not in active_captioned_figs:
                         _add_unique(uncaptioned, rel)
             if run.figures:
                 for src in run.source_files:
@@ -217,23 +235,17 @@ def collect_figure_polish_targets(
     except Exception:
         pass
 
-    # When unscoped, also discover unattached workspace figures on disk so `post_polish`
-    # aligns with workspace-wide `plot_lint` findings (e.g., figures saved under `scratch/`).
+    # When unscoped, also discover unattached workspace plots on disk so `post_polish`
+    # aligns with workspace-wide `plot_lint` findings (e.g., figures saved under `scratch/`),
+    # while skipping retired figures and non-plot PDFs.
     if study_id is None and claim_id is None:
-        skip_dirs = _IGNORED_DIRS | {".agents", "lemmata"}
-        active_captioned_figs: set[str] = set()
-        for node in nodes:
-            for art in node.artifacts:
-                if art.file and (art.label or "").strip():
-                    rel_art = resolve_workspace_file(root, art.file)
-                    if rel_art is not None:
-                        active_captioned_figs.add(rel_art)
+        active_fig_set = set(figures)
         for dirpath, dirnames, filenames in os.walk(root):
             dirnames[:] = sorted(
-                d for d in dirnames if d not in skip_dirs and not d.startswith(".")
+                d for d in dirnames if d not in _UNATTACHED_SKIP_DIRS and not d.startswith(".")
             )
             for fname in sorted(filenames):
-                if Path(fname).suffix.lower() not in _FIGURE_SUFFIXES:
+                if Path(fname).suffix.lower() not in _UNATTACHED_DISK_FIGURE_SUFFIXES:
                     continue
                 fpath = Path(dirpath) / fname
                 if fpath.is_symlink() or not fpath.is_file():
@@ -242,17 +254,21 @@ def collect_figure_polish_targets(
                     rel = fpath.relative_to(root).as_posix()
                 except (OSError, ValueError):
                     continue
+                if rel in retired_figs and rel not in active_fig_set:
+                    continue
                 _add_unique(figures, rel)
                 if not registry_captions.get(rel) and rel not in active_captioned_figs:
                     _add_unique(uncaptioned, rel)
 
-    # Also include workspace plotting scripts that explicitly reference any target figure
+    # Also include workspace plotting scripts that explicitly plot any target figure
     # (or `plot*.py` scripts using matplotlib `savefig`) so standalone plotting modules
-    # aren't misclassified as immutable solver files.
+    # aren't misclassified as immutable solver files without exposing pure solvers.
     fig_basenames = {Path(f).name for f in figures}
     if figures:
         for dirpath, dirnames, filenames in os.walk(root):
-            dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
+            dirnames[:] = sorted(
+                d for d in dirnames if d not in _IGNORED_DIRS and d != "lemmata" and not d.startswith(".")
+            )
             for fname in sorted(filenames):
                 if not fname.endswith(".py"):
                     continue
@@ -269,7 +285,8 @@ def collect_figure_polish_targets(
                     src = py_path.read_text(encoding="utf-8", errors="ignore")
                 except OSError:
                     continue
-                if any(bn in src for bn in fig_basenames) or (
+                has_plot_signal = any(sig in src for sig in _PLOTTING_SIGNALS)
+                if (has_plot_signal and any(bn in src for bn in fig_basenames)) or (
                     "plot" in py_path.stem.lower() and "savefig" in src
                 ):
                     _add_unique(scripts, rel)
@@ -333,6 +350,21 @@ def _build_presenter_prompt(
         "NEVER modify solver physics modules, `lemmata/contracts/`, or saved `.h5`/`.npz`/`.npy`/`.csv` files.\n\n"
         + json.dumps(payload, indent=2, ensure_ascii=False)
     )
+
+
+def _looks_like_agent_jsonl(text: str) -> bool:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped:
+            continue
+        if not stripped.startswith("{"):
+            return False
+        try:
+            obj = json.loads(stripped)
+        except ValueError:
+            return False
+        return isinstance(obj, dict) and ("event" in obj or "type" in obj)
+    return False
 
 
 def run_figure_presenter(
@@ -432,11 +464,16 @@ def run_figure_presenter(
         root, mode="always", study_id=study_id, claim_id=claim_id
     )
     parsed_text, _ = parse_agent_stream_json(res.stdout or "")
-    raw_fallback = (res.stdout or res.stderr or "").strip()
-    if not parsed_text and raw_fallback.lstrip().startswith('{"event":'):
-        raw_summary = f"Figure presenter exited with code {res.exit_code} (no text summary emitted)."
+    stdout_str = (res.stdout or "").strip()
+    stderr_str = (res.stderr or "").strip()
+    if parsed_text:
+        raw_summary = parsed_text
+    elif stdout_str and _looks_like_agent_jsonl(stdout_str):
+        raw_summary = stderr_str or (
+            f"Figure presenter exited with code {res.exit_code} (no text summary emitted)."
+        )
     else:
-        raw_summary = parsed_text or raw_fallback
+        raw_summary = stdout_str or stderr_str
     return FigurePolishResult(
         ran=True,
         mode=eff_mode,

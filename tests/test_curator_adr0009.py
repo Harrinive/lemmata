@@ -650,9 +650,199 @@ def test_iteration3_latex_sanitize_collision_guard_watermark_backtracks_and_spli
             id="BT-001",
             title="Naive grid stalls at high density",
             regime={"density": 0.9},
+            hypothesis="Uniform mesh resolves steep boundary layer",
             reason_ruled_out="Diverges numerically.",
+            evidence_refs=["run-inflight"],
         ),
     )
     st_bt = curator3.run_stage_a()
     assert st_bt.should_run_stage_b is True
     assert len(st_bt.evidence.backtracks_digest) == 1
+    assert st_bt.evidence.backtracks_digest[0]["evidence_refs"] == ["run-inflight"]
+    assert st_bt.evidence.backtracks_digest[0]["source_file"] == "lemmata/BACKTRACKS.md"
+    # Second curate pass after persisting watermark skips cleanly
+    curator3_noop = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps({"skip_reason": "noted"}),
+    )
+    assert curator3_noop.curate().skipped is True
+    assert curator3_noop.curate().skipped is True
+
+
+@pytest.mark.unit
+def test_iteration3_review_hardening_regressions(tmp_path: Path) -> None:
+    from lemmata_core import (
+        ArtifactRef,
+        RunCard,
+        RunStatus,
+        normalize_double_escaped_latex,
+    )
+    from lemmata_kg.curator import _next_sibling_claim_id
+    from lemmata_kg.notes import detect_split_brain_notes
+    from lemmata_runs import LemmataRunStore
+
+    # 1. Subscripted macros, math braces/norms, tilde fences, and Windows paths
+    raw_tex = (
+        r"Flux $\\Phi_{\\mathrm{ext}} / \\Phi_0 = 0.5$, $\\omega_{01}$, $\\cos2\\theta$, "
+        r"$\\{0, 1\\}$, $\\|\\psi\\|$, path C:\\Users\\alice\\notes.md, "
+        "~~~latex\n\\\\frac{1}{2}\n~~~ and ``a ` \\\\frac{1}{2}``."
+    )
+    fixed_tex = normalize_double_escaped_latex(raw_tex)
+    assert r"$\Phi_{\mathrm{ext}} / \Phi_0 = 0.5$" in fixed_tex
+    assert r"$\omega_{01}$" in fixed_tex
+    assert r"$\cos2\theta$" in fixed_tex
+    assert r"$\{0, 1\}$" in fixed_tex
+    assert r"$\|\psi\|$" in fixed_tex
+    assert r"C:\\Users\\alice\\notes.md" in fixed_tex
+    assert "~~~latex\n\\\\frac{1}{2}\n~~~" in fixed_tex
+    assert "``a ` \\\\frac{1}{2}``" in fixed_tex
+
+    # 2. Same-pass colliding IDs keep Claim 1's edges instead of hijacking them onto Claim 2
+    write_lab_note(tmp_path, slug="s1", title="S1", body="Baseline note.")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "s1.py").write_text("x = 1\n", encoding="utf-8")
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs" / "f1.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    delta_coll = {
+        "new_claims": [
+            {
+                "id": "A-01",
+                "kind": "assumption",
+                "title": "Hamiltonian baseline assumption",
+                "statement": "Baseline qubit model.",
+                "artifacts": [
+                    {"file": "figs/f1.png", "label": r"Gap $\\omega_0$ vs flux $\\Phi_0$"}
+                ],
+            },
+            {
+                "id": "NOGO-03",
+                "kind": "numeric",
+                "title": "Exhaustive search rules out Q=3 W=4 pairs",
+                "statement": "All 6,918 index-2 pairs fail at Q=3 W=4.",
+                "artifacts": [],
+            },
+            {
+                "id": "NOGO-03",
+                "kind": "numeric",
+                "title": "BCC lattice eliminates five-qubit weight-three ansatz",
+                "statement": "All 686 BCC candidates fail at Q=5 W=3.",
+                "artifacts": [],
+            },
+        ],
+        "new_edges": [
+            {"source": "NOGO-03", "target": "A-01", "kind": "assumes", "note": r"Uses $\\omega_0$"}
+        ],
+    }
+    cur = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps(delta_coll),
+    )
+    rep = cur.curate()
+    assert rep.created_claims == ["A-01", "NOGO-03", "NOGO-04"]
+    eng = KnowledgeGraphEngine(tmp_path)
+    edges = [(e.source, e.kind.value, e.target, e.note) for e in eng.list_edges()]
+    assert ("NOGO-03", "assumes", "A-01", r"Uses $\omega_0$") in edges
+    assert not any(e[0] == "NOGO-04" for e in edges)
+    assert any("Ambiguous edge reference" in w for w in rep.warnings)
+    a01 = eng.get_node("A-01")
+    assert a01 is not None and a01.artifacts[0].label == r"Gap $\omega_0$ vs flux $\Phi_0$"
+
+    # 3. _next_sibling_claim_id is case-insensitive and never returns an already-taken ID
+    taken = {"nogo-04", "FOO", *(f"FOO{c}" for c in "bcdefghijklmnopqrstuvwxyz"), "FOO_2"}
+    assert _next_sibling_claim_id("NOGO-03", taken) == "NOGO-05"
+    sib = _next_sibling_claim_id("FOO", taken)
+    assert sib.lower() not in {t.lower() for t in taken} and len(sib) <= 16
+
+    # 4. update_claims sole-note fallback does NOT pollute explicit-artifact, archival, or untouched protected claims
+    eng.upsert_node(
+        ClaimNode(
+            id="PROT-01",
+            kind=ClaimKind.NUMERIC,
+            title="Accepted protected claim",
+            statement="Immutable accepted statement.",
+            status=EpistemicStatus.ACCEPTED,
+            artifacts=[ArtifactRef(file="lemmata/notes/s1.md", role="lab_note")],
+        ),
+        actor="user",
+    )
+    write_lab_note(tmp_path, slug="s2", title="S2", body="Stage 2 note.")
+    delta_upd = {
+        "update_claims": [
+            {
+                "id": "A-01",
+                "title": "Hamiltonian baseline assumption",
+                "statement": "Baseline qubit model updated with explicit script.",
+                "artifacts": [{"file": "scripts/s1.py"}],
+            },
+            {
+                "id": "NOGO-04",
+                "priority": "archived",
+                "status": "superseded",
+                "statement": "Superseded by newer search.",
+                "artifacts": [],
+            },
+            {
+                "id": "PROT-01",
+                "title": "Accepted protected claim",
+                "statement": "Immutable accepted statement.",
+                "artifacts": [],
+            },
+        ],
+        "new_edges": [
+            {"source": "PROT-01", "target": "A-01", "kind": "assumes", "note": r"Checks $\\chi_0$"}
+        ],
+    }
+    cur2 = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps(delta_upd),
+    )
+    rep2 = cur2.curate()
+    a01_after = eng.get_node("A-01")
+    n4_after = eng.get_node("NOGO-04")
+    assert a01_after is not None and "lemmata/notes/s2.md" not in {a.file for a in a01_after.artifacts}
+    assert n4_after is not None and "lemmata/notes/s2.md" not in {a.file for a in n4_after.artifacts}
+    # Only the protected edge PR should be created (NOT a spurious node-update PR for PROT-01)
+    assert len(rep2.proposals_created) == 1
+    pr = eng.load_proposal(rep2.proposals_created[0])
+    assert pr is not None
+    assert pr.operations == [
+        {
+            "op": "add_edge",
+            "source": "PROT-01",
+            "target": "A-01",
+            "kind": "assumes",
+            "valence": 1.0,
+            "note": r"Checks $\chi_0$",
+        }
+    ]
+
+    # 5. CANCELLED run does not fire Stage B and does not suppress a later retried SUCCESS
+    store = LemmataRunStore(tmp_path)
+    store.log_run(RunCard(run_id="run-retry", name="retry", status=RunStatus.CANCELLED))
+    calls = 0
+
+    def _count_gen(*_: object) -> str:
+        nonlocal calls
+        calls += 1
+        return json.dumps({"skip_reason": "noop"})
+
+    cur3 = BackgroundKnowledgeCurator(
+        tmp_path, config=CuratorConfig(backend="acpira"), acpira_generate=_count_gen
+    )
+    assert cur3.curate().skipped is True
+    assert calls == 0
+    store.log_run(RunCard(run_id="run-retry", name="retry", status=RunStatus.SUCCESS))
+    st_retry = cur3.run_stage_a()
+    assert [r.run_id for r in st_retry.evidence.new_runs] == ["run-retry"]
+
+    # 6. detect_split_brain_notes ignores symlinks into lemmata/notes/, hidden subdirs, and README.md
+    (tmp_path / "notes" / ".obsidian").mkdir(parents=True)
+    (tmp_path / "notes" / ".obsidian" / "workspace.md").write_text("# Hidden\n", encoding="utf-8")
+    (tmp_path / "notes" / "README.md").write_text("# Readme\n", encoding="utf-8")
+    (tmp_path / "notes" / "link.md").symlink_to(tmp_path / "lemmata" / "notes" / "s1.md")
+    (tmp_path / "notes" / "real_stray.md").write_text("# Real stray\n", encoding="utf-8")
+    assert detect_split_brain_notes(tmp_path) == ["notes/real_stray.md"]

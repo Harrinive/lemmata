@@ -595,3 +595,59 @@ def test_cli_version_note_and_backtrack_commands(tmp_path: Path) -> None:
     assert [e.id for e in entries] == ["BT-001", "BT-002"]
     assert entries[0].regime == {"k": 2}
     assert entries[0].evidence_refs == ["run-001"]
+
+    # Validation & hardening checks for `lemmata note` and `lemmata backtrack`
+    trav_res = runner.invoke(
+        app,
+        ["note", "../../etc/passwd", "--title", "Bad", "--body", "x", "-w", str(ws), "--no-curate"],
+    )
+    assert trav_res.exit_code == 1
+    assert "path separators" in trav_res.output
+
+    missing_bf = runner.invoke(
+        app,
+        ["note", "s2", "--title", "Missing", "--body-file", str(ws / "nope.md"), "-w", str(ws), "--no-curate"],
+    )
+    assert missing_bf.exit_code == 1
+
+    no_body = runner.invoke(app, ["note", "s3", "--title", "NoBody", "-w", str(ws), "--no-curate"])
+    assert no_body.exit_code != 0
+
+    dup_bt = runner.invoke(
+        app,
+        ["backtrack", "--id", "BT-001", "--title", "Dup", "--reason", "Dup", "-w", str(ws), "--no-curate"],
+    )
+    assert dup_bt.exit_code == 1
+
+    # Missing trailing newline and triple-backtick content round-trip cleanly
+    bt_file = ws / "lemmata" / "BACKTRACKS.md"
+    bt_file.write_text(bt_file.read_text(encoding="utf-8").rstrip("\n"), encoding="utf-8")
+    bt3 = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--title",
+            "Code block pitfall",
+            "--reason",
+            "Avoid ```\nraw snippet\n``` failure.",
+            "-w",
+            str(ws),
+            "--no-curate",
+            "--json",
+        ],
+    )
+    assert bt3.exit_code == 0, bt3.output
+    assert json.loads(bt3.stdout)["id"] == "BT-003"
+    assert [e.id for e in load_backtracks(bt_file)] == ["BT-001", "BT-002", "BT-003"]
+
+    # Malformed prior YAML block does not reset auto-ID back to BT-001
+    bt_file.write_text(
+        bt_file.read_text(encoding="utf-8") + "\n```yaml backtrack\n: invalid: [yaml\n```\n",
+        encoding="utf-8",
+    )
+    bt4 = runner.invoke(
+        app,
+        ["backtrack", "--title", "After bad yaml", "--reason", "Still increments.", "-w", str(ws), "--no-curate", "--json"],
+    )
+    assert bt4.exit_code == 0, bt4.output
+    assert json.loads(bt4.stdout)["id"] == "BT-004"
