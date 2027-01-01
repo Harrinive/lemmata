@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import subprocess
 from pathlib import Path
+from typing import Any
 
 import pytest
 from lemmata_core import (
@@ -857,10 +858,18 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    from lemmata_core import RunCard, RunStatus
+    from lemmata_core import RunCard, RunStatus, VerificationContract
+    from lemmata_kg import curate_trigger
     from lemmata_kg.curate_trigger import run_debounced_curation_worker
-    from lemmata_kg.curator import _merge_regime_canonical
+    from lemmata_kg.curator import (
+        ClaimProposalDelta,
+        CurationDelta,
+        _merge_regime_canonical,
+        apply_curation_delta,
+        load_curator_state,
+    )
     from lemmata_runs import LemmataRunStore
+    from lemmata_verify import PhysicsVerificationGate
 
     # 1. Regime canonicalization reuses existing key spelling on case/separator match
     merged_reg = _merge_regime_canonical(
@@ -869,7 +878,7 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
     )
     assert merged_reg == {"Mode Count": 32, "domain_length": 2.5, "degree": 2}
 
-    # 2. Updating a claim that triggers propagate_staleness + adding edges keeps ALL watermarks synced
+    # 2. Updating a claim + adding edges keeps ALL watermarks synced & exposes regime in digest
     ws = tmp_path / "ws_wm"
     scripts = ws / "scripts"
     scripts.mkdir(parents=True)
@@ -893,6 +902,7 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
                 "title": "Benchmark gives alpha 1.23",
                 "summary": "Initial benchmark.",
                 "statement": "Benchmark run yielded alpha = 1.23.",
+                "regime": {"Mode Count": 30},
                 "artifacts": [{"file": "scripts/bench.py"}],
             },
             {
@@ -916,8 +926,15 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
     base_node = eng.get_node("BASE-01")
     assert base_node is not None and any(a.run_id == "run-bench1" for a in base_node.artifacts)
 
-    # Pass 2 updates BASE-01 (triggering propagate_staleness on DEP-01) AND creates NEW-01 + edges
+    # Pass 2 updates BASE-01 AND creates NEW-01 + edges; Stage A digest includes regime keys
     write_lab_note(ws, slug="n2", title="Update", body="Updated benchmark α = 1.25 and new check.")
+    cur2 = BackgroundKnowledgeCurator(
+        ws, config=CuratorConfig(backend="acpira"), acpira_generate=lambda *_: json.dumps(delta_pass2)
+    )
+    st2 = cur2.run_stage_a()
+    base_digest = next(d for d in st2.evidence.existing_claims_digest if d["id"] == "BASE-01")
+    assert base_digest["regime"] == {"Mode Count": 30}
+
     delta_pass2 = {
         "new_claims": [
             {
@@ -944,9 +961,6 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
             {"source": "NEW-01", "target": "BASE-01", "kind": "supports"},
         ],
     }
-    cur2 = BackgroundKnowledgeCurator(
-        ws, config=CuratorConfig(backend="acpira"), acpira_generate=lambda *_: json.dumps(delta_pass2)
-    )
     rep2 = cur2.curate()
     assert rep2.created_claims == ["NEW-01"]
     assert "BASE-01" in rep2.updated_claims
@@ -956,7 +970,139 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
         assert live is not None
         assert wm.get(cid) == live.semantic_sha256()
 
-    # 3. Debounced worker writes status fields to curator_debounce.json
+    # 3. Cancelled run WITH observables fires Stage B and does NOT suppress a later retried SUCCESS
+    store.log_run(
+        RunCard(
+            run_id="run-partial-1",
+            name="partial",
+            status=RunStatus.CANCELLED,
+            source_files=["scripts/bench.py"],
+            observables={"partial_val": 7.5},
+        )
+    )
+    st_cancel = cur2.run_stage_a()
+    assert st_cancel.should_run_stage_b is True
+    assert [r.run_id for r in st_cancel.evidence.new_runs] == ["run-partial-1"]
+    cur_noop = BackgroundKnowledgeCurator(
+        ws, config=CuratorConfig(backend="acpira"), acpira_generate=lambda *_: json.dumps({"skip_reason": "noted"})
+    )
+    cur_noop.curate()
+    assert cur_noop.run_stage_a().should_run_stage_b is False
+    # Retried SUCCESS with the same run_id still fires Stage B
+    store.log_run(
+        RunCard(
+            run_id="run-partial-1",
+            name="partial",
+            status=RunStatus.SUCCESS,
+            source_files=["scripts/bench.py"],
+            observables={"final_val": 8.0},
+        )
+    )
+    st_retried = cur_noop.run_stage_a()
+    assert st_retried.should_run_stage_b is True
+    assert [r.run_id for r in st_retried.evidence.new_runs] == ["run-partial-1"]
+    cur_noop.curate()
+
+    # 4. run_id backfill preserves explicit receipt_id and never binds FAILED or ambiguous multi-runs
+    ws_bf = tmp_path / "ws_backfill"
+    (ws_bf / "scripts").mkdir(parents=True)
+    sweep_py = ws_bf / "scripts" / "sweep.py"
+    sweep_py.write_text("val = 2.0\n", encoding="utf-8")
+    store_bf = LemmataRunStore(ws_bf)
+    store_bf.log_run(
+        RunCard(run_id="run-fail", name="f", status=RunStatus.FAILED, source_files=["scripts/sweep.py"])
+    )
+    store_bf.log_run(
+        RunCard(run_id="run-ok-1", name="ok1", status=RunStatus.SUCCESS, source_files=["scripts/sweep.py"])
+    )
+    store_bf.log_run(
+        RunCard(run_id="run-ok-2", name="ok2", status=RunStatus.SUCCESS, source_files=["scripts/sweep.py"])
+    )
+    rcpt2 = PhysicsVerificationGate(ws_bf).verify_contract(
+        VerificationContract(contract_id="c2", title="Check run 2"),
+        metrics={"x": 2.0},
+        run_id="run-ok-2",
+        source_files=[sweep_py],
+    )
+    cur_bf = BackgroundKnowledgeCurator(
+        ws_bf,
+        config=CuratorConfig(backend="acpira"),
+        acpira_generate=lambda *_: json.dumps(
+            {
+                "new_claims": [
+                    {
+                        "id": "RCPT-01",
+                        "kind": "numeric",
+                        "title": "Verified run 2 result",
+                        "summary": "Verified.",
+                        "statement": "Run 2 passed checks.",
+                        "receipt_id": rcpt2.receipt_id,
+                        "artifacts": [{"file": "scripts/sweep.py"}],
+                    },
+                    {
+                        "id": "AMBIG-01",
+                        "kind": "numeric",
+                        "title": "Ambiguous multi-run summary",
+                        "summary": "Two runs share script.",
+                        "statement": "Multiple runs executed scripts/sweep.py.",
+                        "artifacts": [{"file": "scripts/sweep.py"}],
+                    },
+                ]
+            }
+        ),
+    )
+    cur_bf.curate()
+    eng_bf = KnowledgeGraphEngine(ws_bf)
+    rcpt_node = eng_bf.get_node("RCPT-01")
+    ambig_node = eng_bf.get_node("AMBIG-01")
+    assert rcpt_node is not None and any(
+        a.role == "verification_receipt" and a.run_id == "run-ok-2" for a in rcpt_node.artifacts
+    )
+    assert ambig_node is not None and not any(a.run_id for a in ambig_node.artifacts)
+
+    # 5. Partial-pass exception preserves written watermarks without clobbering concurrent state
+    ws_part = tmp_path / "ws_partial"
+    eng_part = KnowledgeGraphEngine(ws_part)
+    stale_caller_state, _ = load_curator_state(ws_part / ".lemmata" / "kg_curator_state.json")
+    stale_caller_state.last_run_ids = []
+    # Disk already recorded a concurrent pass's run_id
+    disk_state = stale_caller_state.model_copy(update={"last_run_ids": ["run-concurrent-99"]})
+    from lemmata_kg.curator import save_curator_state
+
+    save_curator_state(disk_state, ws_part / ".lemmata" / "kg_curator_state.json")
+    eng_part.upsert_node(ClaimNode(id="FAIL-TGT", title="T", statement="Orig", curated_by="curator"))
+    from lemmata_kg.engine import update_curator_watermarks
+
+    update_curator_watermarks(
+        ws_part,
+        updates={"FAIL-TGT": eng_part.get_node("FAIL-TGT").semantic_sha256()},
+        create_if_missing=True,
+    )
+    orig_upsert = eng_part.upsert_node
+
+    def _boom_on_second(node: ClaimNode, *args: Any, **kwargs: Any) -> ClaimNode:
+        res = orig_upsert(node, *args, **kwargs)
+        if node.id == "OK-FIRST":
+            p = eng_part.store.claim_path("FAIL-TGT")
+            p.write_text(p.read_text(encoding="utf-8").replace("Orig", "Human edit"), encoding="utf-8")
+        return res
+
+    monkeypatch.setattr(eng_part, "upsert_node", _boom_on_second)
+    with pytest.raises(ValueError, match="changed|conflict"):
+        apply_curation_delta(
+            ws_part,
+            CurationDelta(
+                new_claims=[ClaimProposalDelta(id="OK-FIRST", title="Ok", statement="Created first.")],
+                update_claims=[ClaimProposalDelta(id="FAIL-TGT", title="T", statement="Conflict")],
+            ),
+            engine=eng_part,
+            state=stale_caller_state,
+        )
+    after_part, _ = load_curator_state(ws_part / ".lemmata" / "kg_curator_state.json")
+    assert after_part.last_run_ids == ["run-concurrent-99"]
+    assert after_part.curator_last_semantic_sha256.get("OK-FIRST") == eng_part.get_node("OK-FIRST").semantic_sha256()
+
+    # 6. Debounced worker writes status fields, records error branch, and redirects worker log
     (ws / "lemmata" / "config.yaml").write_text(
         "curator:\n  backend: acpira\n  trigger_on_milestones: true\n", encoding="utf-8"
     )
@@ -971,3 +1117,30 @@ def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
     assert deb["last_worker_status"] == "skipped"
     assert deb["last_worker_skip_reason"] == "no_substantive_evidence"
     assert deb["last_worker_error"] == ""
+
+    def _failing_factory(_r: Path) -> BackgroundKnowledgeCurator:
+        raise RuntimeError("backend boom")
+
+    with pytest.raises(RuntimeError, match="backend boom"):
+        run_debounced_curation_worker(ws, force=False, curator_factory=_failing_factory)
+    deb_err = json.loads((ws / ".lemmata" / "curator_debounce.json").read_text(encoding="utf-8"))
+    assert deb_err["last_worker_status"] == "error"
+    assert "backend boom" in deb_err["last_worker_error"]
+    assert deb_err["last_worker_skip_reason"] == ""
+    assert deb_err["last_worker_created_claims"] == 0
+
+    # _default_spawn_detached directs stdout/stderr to .lemmata/curator_worker.log and doesn't double-spawn
+    popen_calls = 0
+
+    def _fail_popen(*args: Any, **kwargs: Any) -> Any:
+        nonlocal popen_calls
+        popen_calls += 1
+        assert kwargs.get("stdout") is not None
+        assert kwargs.get("stdout") is kwargs.get("stderr")
+        raise OSError("missing exe")
+
+    monkeypatch.setattr(curate_trigger.subprocess, "Popen", _fail_popen)
+    with pytest.raises(OSError, match="missing exe"):
+        curate_trigger._default_spawn_detached(["nonexistent"], ws)
+    assert popen_calls == 1
+    assert (ws / ".lemmata" / "curator_worker.log").is_file()

@@ -523,10 +523,11 @@ def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
     monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
     mod = _load_agy_hooks()
 
-    # 1. Late checkpoint fires once at elapsed >= 1800s when has_notes=True
+    # 1. Late checkpoint fires once at elapsed >= 1800s when has_notes=True and includes split-brain extras
     proj = tmp_path / "ws_late"
     init_physics_project(proj)
     (proj / "lemmata" / "notes" / "stage1.md").write_text("# Stage 1\n", encoding="utf-8")
+    (proj / "progress.md").write_text("# root stray\n", encoding="utf-8")
     art = tmp_path / "art_late"
     monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
     assert mod.handle_pre_invocation(
@@ -537,13 +538,38 @@ def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
         {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 2}
     )
     assert "injectSteps" in nudge
-    assert "Checkpoint reminder:" in nudge["injectSteps"][0]["systemMessage"]["systemMessage"]
+    late_text = nudge["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Checkpoint reminder:" in late_text
+    assert "Detected root `progress.md`" in late_text
     # Second call does not re-fire
     assert mod.handle_pre_invocation(
         {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 3}
     ) == {}
 
-    # 2. Non-blocking _state_lock fails open when another process holds the lock
+    # 1b. Firing bucket 48 at elapsed >= 1800s does NOT trigger an immediate back-to-back late checkpoint
+    proj_b48 = tmp_path / "ws_b48"
+    init_physics_project(proj_b48)
+    art_b48 = tmp_path / "art_b48"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 1950.0)
+    r_b18 = mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 2}
+    )
+    assert "Milestone checkpoint:" in r_b18["injectSteps"][0]["systemMessage"]["systemMessage"]
+    monkeypatch.setattr(mod.time, "time", lambda: 2900.0)
+    r_b48 = mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 3}
+    )
+    assert "Milestone checkpoint:" in r_b48["injectSteps"][0]["systemMessage"]["systemMessage"]
+    (proj_b48 / "lemmata" / "notes" / "s1.md").write_text("# Note\n", encoding="utf-8")
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 4}
+    ) == {}
+
+    # 2. Non-blocking _state_lock yields False on contention timeout so hook fails open safely
     state_path = tmp_path / "lock_dir" / "state.json"
     state_path.parent.mkdir(parents=True)
     lock_file = state_path.parent / f".{state_path.name}.lock"
@@ -551,8 +577,9 @@ def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
         fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
         try:
             t0 = mod.time.monotonic()
-            with mod._state_lock(state_path, max_wait_s=0.08):
+            with mod._state_lock(state_path, max_wait_s=0.08) as acquired:
                 elapsed = mod.time.monotonic() - t0
+                assert acquired is False
             assert elapsed < 0.5
         finally:
             fcntl.flock(fh.fileno(), fcntl.LOCK_UN)

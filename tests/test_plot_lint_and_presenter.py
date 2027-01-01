@@ -332,7 +332,7 @@ def test_plot_lint_ignores_non_plotting_scripts(tmp_path: Path) -> None:
     solver.parent.mkdir(parents=True, exist_ok=True)
     solver.write_text(
         "def title(label: str) -> str:\n"
-        "    return label\n"
+        "    return label.title()\n"
         "def run_check() -> str:\n"
         "    return title(label='n_aux')\n",
         encoding="utf-8",
@@ -349,3 +349,13 @@ def test_plot_lint_ignores_non_plotting_scripts(tmp_path: Path) -> None:
     )
     hits = lint_plotting_script(plotter, workspace_root=tmp_path)
     assert any(h.code == "raw_code_label" and h.symbol == "n_aux" for h in hits)
+
+    # Plotting helper without direct matplotlib import (subscripted/attribute axes) still triggers
+    helper = tmp_path / "scripts" / "plot_panel_helper.py"
+    helper.write_text(
+        "def draw_panel(axes, x, y):\n"
+        "    axes[0].semilogy(x, y, label='chi_raw')\n",
+        encoding="utf-8",
+    )
+    helper_hits = lint_plotting_script(helper, workspace_root=tmp_path)
+    assert any(h.code == "raw_code_label" and h.symbol == "chi_raw" for h in helper_hits)

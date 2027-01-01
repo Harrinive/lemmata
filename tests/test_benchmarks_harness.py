@@ -356,10 +356,13 @@ def test_iter4_agy_bin_judge_data_seed_and_symmetric_slurm(
     (mixed_bin / "lemmata").chmod(0o755)
     assert resolve_agy_bin({"PATH": str(mixed_bin)}) == str(mixed_bin / "agy")
     assert resolve_agy_bin({"AGY_BIN": "/custom/agy", "PATH": str(mixed_bin)}) == "/custom/agy"
+    assert resolve_agy_bin({"AGY_BIN": "agy", "PATH": str(mixed_bin)}) == str(mixed_bin / "agy")
     monkeypatch.setenv("PATH", f"{mixed_bin}{os.pathsep}{os.environ.get('PATH', '')}")
-    lay = prepare_sandbox(tmp_path / "sb_base_agy", "baseline", repo_root=tmp_path / "no_repo")
+    lay = prepare_sandbox(tmp_path / "sb_base_agy" / "baseline-s1", "baseline", repo_root=tmp_path / "no_repo")
+    lay2 = prepare_sandbox(tmp_path / "sb_base_agy" / "baseline-s2", "baseline", repo_root=tmp_path / "no_repo")
     assert lay.agy_bin == str(mixed_bin / "agy")
     assert str(mixed_bin) not in lay.env["PATH"].split(os.pathsep)
+    assert lay.env["MPLCONFIGDIR"] != lay2.env["MPLCONFIGDIR"]
 
     # 2. Template-only BACKTRACKS.md reports backtrack_entry_count == 0
     ws_bt = tmp_path / "ws_bt"
@@ -371,25 +374,27 @@ def test_iter4_agy_bin_judge_data_seed_and_symmetric_slurm(
     # 3. OpenPhysicsAdapter.grade copies & SHA-256 verifies judge_data from pristine task dir
     ds = tmp_path / "ds_jd"
     tdir = ds / "tasks" / "jd-task"
-    (tdir / "environment" / "task" / "files").mkdir(parents=True)
+    (tdir / "environment" / "task" / "files" / "sub").mkdir(parents=True)
     (tdir / "tests").mkdir(parents=True)
     (tdir / "instruction.md").write_text("Solve.\n", encoding="utf-8")
     payload_bytes = b"facet 1 2 3\n"
     expected_sha = hashlib.sha256(payload_bytes).hexdigest()
-    (tdir / "environment" / "task" / "files" / "known.txt").write_bytes(payload_bytes)
+    (tdir / "environment" / "task" / "files" / "sub" / "known.txt").write_bytes(payload_bytes)
     (tdir / "tests" / "judge.json").write_text(
         json.dumps(
             {
                 "points": "milestone",
                 "milestone_points": {"0": 0, "1": 10, "2": 20, "3": 50, "4": 100},
-                "judge_data": {"check_data/known.txt": {"bytes": len(payload_bytes), "sha256": expected_sha}},
+                "judge_data": {
+                    "check_data/sub/known.txt": {"bytes": len(payload_bytes), "sha256": expected_sha}
+                },
             }
         ),
         encoding="utf-8",
     )
     (tdir / "tests" / "check.py").write_text(
         "import json, pathlib, sys\n"
-        "ok = pathlib.Path('check_data/known.txt').read_bytes() == b'facet 1 2 3\\n'\n"
+        "ok = pathlib.Path('check_data/sub/known.txt').read_bytes() == b'facet 1 2 3\\n'\n"
         "print(json.dumps({'valid': ok, 'milestone': 'L3', 'score': 50.0}))\n",
         encoding="utf-8",
     )
@@ -398,30 +403,82 @@ def test_iter4_agy_bin_judge_data_seed_and_symmetric_slurm(
     sb = tmp_path / "sb_jd"
     (sb / "submission").mkdir(parents=True)
     # Tampered sandbox copy must NOT affect pristine judge_data verification
-    (sb / "files").mkdir(parents=True)
-    (sb / "files" / "known.txt").write_bytes(b"tampered\n")
+    (sb / "files" / "sub").mkdir(parents=True)
+    (sb / "files" / "sub" / "known.txt").write_bytes(b"tampered\n")
     gr = adapter.grade(task, sb, ds)
     assert gr.passed is True
     assert gr.score == 50.0
 
-    # Bad SHA-256 fails cleanly
-    (tdir / "environment" / "task" / "files" / "known.txt").write_bytes(b"corrupt\n")
+    # Bad SHA-256 or byte size mismatch fails cleanly
+    (tdir / "environment" / "task" / "files" / "sub" / "known.txt").write_bytes(b"corrupt\n")
+    gr_bad_len = adapter.grade(task, sb, ds)
+    assert gr_bad_len.passed is False
+    assert "byte size mismatch" in gr_bad_len.details["reason"]
+    (tdir / "environment" / "task" / "files" / "sub" / "known.txt").write_bytes(b"X" * len(payload_bytes))
     gr_bad = adapter.grade(task, sb, ds)
     assert gr_bad.passed is False
     assert "sha256 mismatch" in gr_bad.details["reason"]
 
-    # 4. Symmetric Slurm addendum + --seed namespacing + HostProfile registration on Lemmata arm
+    # Unsafe empty/dot destination path rejected cleanly
+    bad_task = adapter.load_tasks(ds, ["jd-task"])[0]
+    bad_task.metadata["judge_cfg"]["judge_data"] = {".": {"bytes": 1}}
+    gr_dot = adapter.grade(bad_task, sb, ds)
+    assert gr_dot.passed is False
+    assert "unsafe judge_data" in gr_dot.details["reason"]
+
+    # 4. Symmetric Slurm addendum + strict validation + --seed namespacing + HostProfile registration
     slurm_cfg = {
         "host": "cluster-alias",
         "account": "acct123",
         "partition": "short",
-        "scratch": "/scratch/bench",
+        "scratch": "/scratch/bench/",
         "run_tag": "opb-jd-b-1",
     }
     addendum = build_environment_addendum(cpu_threads=4, slurm_config=slurm_cfg)
     assert "cluster-alias" in addendum
     assert "opb-jd-b-1" in addendum
     assert "acct123" in addendum
+    assert "/scratch/bench/opb-jd-b-1" in addendum
+    addendum_no_acct = build_environment_addendum(
+        cpu_threads=4,
+        slurm_config={"host": "cluster-alias", "account": "", "partition": "short", "scratch": "/scratch", "run_tag": "opb-1"},
+    )
+    assert "<account>" not in addendum_no_acct
+
+    with pytest.raises(ValueError, match="Invalid --seed"):
+        bench_runner._sanitize_seed("1.2")
+    with pytest.raises(ValueError, match="Invalid --slurm-host"):
+        bench_runner._validate_slurm_args(
+            slurm_host="-oProxyCommand=bad",
+            slurm_account=None,
+            slurm_partition=None,
+            slurm_scratch=None,
+            slurm_user=None,
+        )
+    with pytest.raises(ValueError, match="require --slurm-host"):
+        bench_runner._validate_slurm_args(
+            slurm_host=None,
+            slurm_account="acct123",
+            slurm_partition=None,
+            slurm_scratch=None,
+            slurm_user=None,
+        )
+
+    # _cleanup_slurm_jobs uses `--`, boundary-safe awk, and returns structured status
+    seen_ssh: list[list[str]] = []
+
+    def fake_subproc_run(argv: list[str], **kwargs: Any) -> Any:
+        seen_ssh.append(argv)
+        return subprocess.CompletedProcess(argv, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(bench_runner.subprocess, "run", fake_subproc_run)
+    cl_status = bench_runner._cleanup_slurm_jobs(
+        slurm_host="cluster-alias", slurm_user="testuser", run_tag="opb-jd-l-1-abcdef"
+    )
+    assert cl_status["attempted"] is True and cl_status["ok"] is True
+    assert "--" in seen_ssh[0]
+    assert seen_ssh[0][seen_ssh[0].index("--") + 1] == "cluster-alias"
+    assert '$2 == p || index($2, p "-") == 1' in seen_ssh[0][-1]
 
     def fake_run_agy(prompt: str, **kwargs: Any) -> AgyRunResult:
         assert "cluster-alias" in prompt
@@ -433,9 +490,11 @@ def test_iter4_agy_bin_judge_data_seed_and_symmetric_slurm(
     monkeypatch.setattr(
         bench_runner,
         "_cleanup_slurm_jobs",
-        lambda *, slurm_host, slurm_user, run_tag: cleaned_tags.append((slurm_host, slurm_user, run_tag)),
+        lambda *, slurm_host, slurm_user, run_tag: (
+            cleaned_tags.append((slurm_host, slurm_user, run_tag)) or {"attempted": True, "ok": True}
+        ),
     )
-    (tdir / "environment" / "task" / "files" / "known.txt").write_bytes(payload_bytes)
+    (tdir / "environment" / "task" / "files" / "sub" / "known.txt").write_bytes(payload_bytes)
     with patch.object(OpenPhysicsAdapter, "audit_trajectory", return_value={"clean": True, "hit_count": 0, "hits": []}):
         res_lem = bench_runner.run_openphysics_arm(
             task_id="jd-task",
@@ -453,10 +512,17 @@ def test_iter4_agy_bin_judge_data_seed_and_symmetric_slurm(
             slurm_user="testuser",
         )
     assert res_lem["seed"] == "2"
-    assert (tmp_path / "bench_seed" / "runs" / "r-seed" / "jd-task" / "lemmata-s2" / "result.json").is_file()
+    assert res_lem["slurm_cleanup"] == {"attempted": True, "ok": True}
+    arm_dir = tmp_path / "bench_seed" / "runs" / "r-seed" / "jd-task" / "lemmata-s2"
+    assert (arm_dir / "result.json").is_file()
+    done_status = json.loads((arm_dir / "status.json").read_text(encoding="utf-8"))
+    assert done_status["seed"] == "2"
+    assert done_status["slurm_run_tag"] == res_lem["slurm_run_tag"]
     lem_cfg = load_lemmata_config(workspace_config_path(Path(res_lem["workspace_dir"])))
     assert "cluster-alias" in lem_cfg.hosts
     assert lem_cfg.hosts["cluster-alias"].scheduler == "slurm"
+    assert lem_cfg.hosts["cluster-alias"].work_root == f"/scratch/bench/{res_lem['slurm_run_tag']}"
+    assert lem_cfg.hosts["cluster-alias"].scratch_root == f"/scratch/bench/{res_lem['slurm_run_tag']}"
     assert len(cleaned_tags) == 1
     assert cleaned_tags[0][0] == "cluster-alias"
     assert cleaned_tags[0][1] == "testuser"

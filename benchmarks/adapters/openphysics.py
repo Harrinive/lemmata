@@ -37,13 +37,14 @@ def build_environment_addendum(
     slurm_block = ""
     if slurm_config and slurm_config.get("host"):
         host = slurm_config["host"]
-        account = slurm_config.get("account") or "<account>"
-        partition = slurm_config.get("partition") or "short"
-        scratch = slurm_config.get("scratch") or "/scratch"
+        account = (slurm_config.get("account") or "").strip()
+        partition = (slurm_config.get("partition") or "short").strip() or "short"
+        scratch = (slurm_config.get("scratch") or "/scratch").strip().rstrip("/") or "/scratch"
         run_tag = slurm_config.get("run_tag") or "opb-run"
+        acct_clause = f"account `{account}`, " if account else ""
         slurm_block = (
             f"- Optional remote Slurm compute is available symmetrically via SSH alias `{host}` "
-            f"(account `{account}`, partition `{partition}`, remote scratch `{scratch}/{run_tag}`). "
+            f"({acct_clause}partition `{partition}`, remote scratch `{scratch}/{run_tag}`). "
             f"Prefix every `sbatch`/`srun` job name with `{run_tag}` (`--job-name={run_tag}-...`) "
             "so jobs can be tracked and cleaned up automatically when the run ends.\n"
         )
@@ -298,9 +299,18 @@ class OpenPhysicsAdapter:
                     shutil.copytree(src, clean_dir / sub)
             # Copy & verify judge_data strictly from pristine dataset dir (never agent sandbox).
             env_task_dir = tdir / "environment" / "task"
+            tdir_resolved = tdir.resolve()
+            clean_resolved = clean_dir.resolve()
             for rel_dest, spec in sorted((judge_cfg.get("judge_data") or {}).items()):
-                rel_path = Path(rel_dest)
-                if rel_path.is_absolute() or ".." in rel_path.parts:
+                rel_str = str(rel_dest).strip()
+                rel_path = Path(rel_str)
+                if (
+                    not rel_str
+                    or "\\" in rel_str
+                    or not rel_path.parts
+                    or rel_path.is_absolute()
+                    or ".." in rel_path.parts
+                ):
                     return GradeResult(
                         passed=False,
                         score=0.0,
@@ -312,12 +322,21 @@ class OpenPhysicsAdapter:
                             "checker_seconds": 0.0,
                         },
                     )
-                candidates = (
-                    env_task_dir / rel_path,
-                    env_task_dir / "files" / rel_path.name,
-                    tests_dir / rel_path,
-                )
-                src_jd = next((c for c in candidates if c.is_file()), None)
+                cand_list: list[Path] = [env_task_dir / rel_path]
+                if len(rel_path.parts) > 1:
+                    cand_list.append(env_task_dir / "files" / Path(*rel_path.parts[1:]))
+                cand_list.append(env_task_dir / "files" / rel_path.name)
+                cand_list.append(tests_dir / rel_path)
+                src_jd: Path | None = None
+                for cand in cand_list:
+                    if cand.is_symlink() or not cand.is_file():
+                        continue
+                    try:
+                        if cand.resolve().is_relative_to(tdir_resolved):
+                            src_jd = cand
+                            break
+                    except OSError:
+                        continue
                 if src_jd is None:
                     return GradeResult(
                         passed=False,
@@ -331,10 +350,59 @@ class OpenPhysicsAdapter:
                         },
                     )
                 dst_jd = clean_dir / rel_path
+                dst_resolved = dst_jd.resolve()
+                if not dst_resolved.is_relative_to(clean_resolved) or dst_resolved == clean_resolved:
+                    return GradeResult(
+                        passed=False,
+                        score=0.0,
+                        details={
+                            "valid": 0,
+                            "milestone": -1,
+                            "reward": 0.0,
+                            "reason": f"unsafe judge_data destination path: {rel_dest}",
+                            "checker_seconds": 0.0,
+                        },
+                    )
                 dst_jd.parent.mkdir(parents=True, exist_ok=True)
+                if dst_jd.exists() or dst_jd.is_symlink():
+                    dst_jd.unlink()
                 shutil.copy2(src_jd, dst_jd)
-                expected_sha = spec.get("sha256") if isinstance(spec, dict) else None
-                if isinstance(expected_sha, str) and expected_sha.strip():
+                if isinstance(spec, dict) and "bytes" in spec:
+                    expected_bytes = spec["bytes"]
+                    if (
+                        not isinstance(expected_bytes, int)
+                        or isinstance(expected_bytes, bool)
+                        or expected_bytes < 0
+                        or dst_jd.stat().st_size != expected_bytes
+                    ):
+                        return GradeResult(
+                            passed=False,
+                            score=0.0,
+                            details={
+                                "valid": 0,
+                                "milestone": -1,
+                                "reward": 0.0,
+                                "reason": f"judge_data byte size mismatch for {rel_dest}",
+                                "checker_seconds": 0.0,
+                            },
+                        )
+                if isinstance(spec, dict) and "sha256" in spec:
+                    expected_sha = spec["sha256"]
+                    if (
+                        not isinstance(expected_sha, str)
+                        or not re.fullmatch(r"[0-9a-fA-F]{64}", expected_sha.strip())
+                    ):
+                        return GradeResult(
+                            passed=False,
+                            score=0.0,
+                            details={
+                                "valid": 0,
+                                "milestone": -1,
+                                "reward": 0.0,
+                                "reason": f"invalid judge_data sha256 spec for {rel_dest}",
+                                "checker_seconds": 0.0,
+                            },
+                        )
                     digest = hashlib.sha256()
                     with dst_jd.open("rb") as fh:
                         for chunk in iter(lambda: fh.read(1 << 20), b""):

@@ -2683,6 +2683,14 @@ def test_corpus_family_coverage_does_not_leak_across_sibling_script_families(tmp
     scripts.mkdir()
     (scripts / "simulation_alpha.py").write_text("def sim(): return 1\n", encoding="utf-8")
     (scripts / "verify_gamma.py").write_text("assert True\n", encoding="utf-8")
+    subpkg = scripts / "subpkg"
+    subpkg.mkdir()
+    (subpkg / "helper_sweep.py").write_text("def run(): return 2\n", encoding="utf-8")
+
+    notebooks = tmp_path / "notebooks"
+    notebooks.mkdir()
+    (notebooks / "tiny.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (notebooks / "floquet_sweep_analysis.py").write_text("def floquet(): return 3\n", encoding="utf-8")
 
     eng = KnowledgeGraphEngine(tmp_path)
     eng.upsert_node(
@@ -2692,17 +2700,18 @@ def test_corpus_family_coverage_does_not_leak_across_sibling_script_families(tmp
             title="Alpha simulation baseline",
             statement="Verified simulation alpha.",
             priority=ClaimPriority.CORE,
-            artifacts=[ArtifactRef(file="scripts/simulation_alpha.py")],
+            artifacts=[
+                ArtifactRef(file="scripts/simulation_alpha.py"),
+                ArtifactRef(file="scripts/subpkg"),
+                ArtifactRef(file="notebooks/tiny.png"),
+            ],
         ),
         actor="user",
     )
     audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
-    # Covering one family inside scripts/ must NOT mark unrelated sibling families in scripts/ covered
+    # Covering one family inside scripts/, or citing scripts/subpkg dir, must NOT mark scripts/verification covered
     assert "scripts/simulation" in audit.covered_families
     assert "scripts/verification" in audit.uncovered_families
-
-
-
-
-
+    # Citing an excluded figure_bundle sibling inside notebooks/ must NOT mark notebooks/simulation covered
+    assert any(f.startswith("notebooks/") for f in audit.uncovered_families)
 

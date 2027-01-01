@@ -57,7 +57,12 @@ from lemmata_core.text_sanitize import (
 )
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, ValidationError, field_validator
 
-from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
+from lemmata_kg.engine import (
+    KnowledgeGraphEngine,
+    is_claim_protected,
+    is_claim_staleness_eligible,
+    update_curator_watermarks,
+)
 from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
 from lemmata_kg.notes import (
     LabNoteSummary,
@@ -176,7 +181,7 @@ Rules:
 4. Big-picture priority & clusters:
    - Assign `priority` orthogonally to epistemic status (default `"supporting"`): reserve
      `"core"` for the 3-7 headline spine claims answering the central research question
-     (<= 35% of active claims; once >= 5 active claims exist, ensure at least 3 core claims);
+     (at least 3 once >= 5 active claims exist, and <= 35% of active claims once above 3 core claims);
      connect consecutive `"core"` claims directly to one another
      (`depends_on` / `supports`) so the core-only subgraph forms a single connected spine
      rather than relying solely on indirect supporting bridges; use `"supporting"` for
@@ -607,6 +612,7 @@ def _build_existing_claims_digest(
                 "spine_order": node.spine_order,
                 "statement_excerpt": node.statement[:1200],
                 "statement_truncated": len(node.statement) > 1200,
+                "regime": dict(node.regime),
                 "tags": list(node.tags),
                 "cluster": node.cluster,
                 "artifacts": [
@@ -756,13 +762,9 @@ def run_stage_a(
 
         # 2. Discover runs, receipts, figures, and tracked Lab Notes
         all_runs = _discover_workspace_runs(root)
-        curatable_runs = [
-            r
-            for r in all_runs
-            if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.CANCELLED}
-        ]
+        curatable_runs = [r for r in all_runs if _is_curatable_run(r)]
         seen_run_ids = set(state.last_run_ids)
-        new_runs = [r for r in curatable_runs if r.run_id not in seen_run_ids]
+        new_runs = [r for r in curatable_runs if _run_watermark_key(r) not in seen_run_ids]
 
         passing_receipts = _discover_passing_receipts(root)
         seen_receipt_ids = set(state.last_receipt_ids)
@@ -985,7 +987,7 @@ def run_stage_a(
             observed_logic_hashes=observed_logic_hashes,
             observed_note_sha256=observed_note_sha256,
             observed_backtracks_sha256=observed_backtracks_sha256,
-            observed_run_ids=[r.run_id for r in curatable_runs],
+            observed_run_ids=[_run_watermark_key(r) for r in curatable_runs],
             observed_receipt_ids=[r.receipt_id for r in passing_receipts],
             session_turn_counts=session_turn_counts,
             warnings=warnings,
@@ -1699,7 +1701,7 @@ def _proposal_has_new_evidence(
         return True
     if "spine_order" in proposal.model_fields_set and proposal.spine_order != existing.spine_order:
         return True
-    if any(k not in existing.regime or existing.regime[k] != v for k, v in proposal.regime.items()):
+    if _merge_regime_canonical(existing.regime, proposal.regime) != existing.regime:
         return True
     if any(t not in existing.tags for t in proposal.tags):
         return True
@@ -1736,6 +1738,87 @@ def _merge_regime_canonical(
     return merged
 
 
+def _is_curatable_run(run: RunCard) -> bool:
+    """Return True for finished runs or cancelled runs that saved concrete partial evidence."""
+    if run.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
+        return False
+    if run.status == RunStatus.CANCELLED:
+        return bool(run.observables or run.data_files or run.figures)
+    return True
+
+
+def _run_watermark_key(run: RunCard) -> str:
+    """Status-qualified watermark key so a curated cancelled run does not suppress a retried SUCCESS."""
+    return f"{run.run_id}:cancelled" if run.status == RunStatus.CANCELLED else run.run_id
+
+
+def _norm_workspace_rel_path(root: Path, raw_path: str) -> str:
+    resolved = resolve_workspace_file(root, raw_path)
+    if resolved is not None:
+        return resolved
+    return re.sub(r"^(?:\./)+", "", raw_path.strip().replace("\\", "/"))
+
+
+def _backfill_numeric_run_id(
+    root: Path,
+    proposal: ClaimProposalDelta,
+    validated_arts: list[ArtifactRef],
+    eff_evidence: EvidenceBundle | None,
+) -> list[ArtifactRef]:
+    """Attach a unique matching run_id onto numeric claims when Stage B omitted run provenance."""
+    if (
+        proposal.kind != ClaimKind.NUMERIC
+        or eff_evidence is None
+        or not eff_evidence.new_runs
+        or any(a.run_id for a in validated_arts)
+    ):
+        return validated_arts
+    art_files = {_norm_workspace_rel_path(root, a.file) for a in validated_arts if a.file}
+    if not art_files:
+        return validated_arts
+
+    if proposal.status == EpistemicStatus.REFUTED:
+        candidate_pools: tuple[list[RunCard], ...] = (list(eff_evidence.new_runs),)
+    else:
+        success_runs = [mr for mr in eff_evidence.new_runs if mr.status == RunStatus.SUCCESS]
+        cancelled_ev_runs = [
+            mr
+            for mr in eff_evidence.new_runs
+            if mr.status == RunStatus.CANCELLED and (mr.observables or mr.data_files or mr.figures)
+        ]
+        candidate_pools = (success_runs, cancelled_ev_runs)
+
+    for pool in candidate_pools:
+        if not pool:
+            continue
+        data_matches = [
+            mr
+            for mr in pool
+            if art_files & {_norm_workspace_rel_path(root, f) for f in mr.data_files if f}
+        ]
+        if len(data_matches) == 1:
+            return _merge_artifacts(
+                validated_arts,
+                [ArtifactRef(run_id=data_matches[0].run_id, role="run_provenance")],
+            )
+        if len(data_matches) > 1:
+            return validated_arts
+
+        src_matches = [
+            mr
+            for mr in pool
+            if art_files & {_norm_workspace_rel_path(root, f) for f in mr.source_files if f}
+        ]
+        if len(src_matches) == 1:
+            return _merge_artifacts(
+                validated_arts,
+                [ArtifactRef(run_id=src_matches[0].run_id, role="run_provenance")],
+            )
+        if len(src_matches) > 1:
+            return validated_arts
+    return validated_arts
+
+
 def _apply_update_to_existing(
     kg: KnowledgeGraphEngine,
     existing: ClaimNode,
@@ -1747,7 +1830,6 @@ def _apply_update_to_existing(
     conventions_sha256: str | None,
     report: CurationReport,
     expected_hashes: dict[str, str | None],
-    edges_by_source: dict[str, list[KnowledgeEdge]],
 ) -> None:
     if (
         existing.status == EpistemicStatus.ACCEPTED
@@ -1877,7 +1959,7 @@ def _apply_update_to_existing(
         return
 
     saved = kg.upsert_node(updated_node, actor="curator", expected_markdown_sha256=expected_hashes.get(existing.id) or "absent")
-    expected_hashes.update(kg._current_disk_hashes(set(expected_hashes) | {saved.id}))
+    expected_hashes.update(kg._current_disk_hashes([saved.id]))
     state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
     report.updated_claims.append(saved.id)
 
@@ -2051,7 +2133,7 @@ def apply_curation_delta(
 
         kg.reconcile_claims()
         expected_hashes = kg._current_disk_hashes(path.stem for path in kg.store.claims_dir.glob("*.md"))
-        nodes_by_id, edges_by_source, _ = kg._load_graph_snapshot()
+        nodes_by_id, _, _ = kg._load_graph_snapshot()
         remapped_ids: dict[str, str] = {}
         created_in_this_pass: set[str] = set()
         colliding_raw_ids: set[str] = set()
@@ -2091,30 +2173,6 @@ def apply_curation_delta(
                         validated_arts = _merge_artifacts(
                             validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
                         )
-                if (
-                    proposal.kind == ClaimKind.NUMERIC
-                    and eff_evidence is not None
-                    and eff_evidence.new_runs
-                    and not any(a.run_id for a in validated_arts)
-                ):
-                    art_files = {
-                        (resolve_workspace_file(root, a.file) or a.file).replace("\\", "/").lstrip("./")
-                        for a in validated_arts
-                        if a.file
-                    }
-                    if art_files:
-                        for mr in eff_evidence.new_runs:
-                            run_files = {
-                                f.replace("\\", "/").lstrip("./")
-                                for f in (*mr.source_files, *mr.data_files)
-                                if f
-                            }
-                            if art_files & run_files:
-                                validated_arts = _merge_artifacts(
-                                    validated_arts,
-                                    [ArtifactRef(run_id=mr.run_id, role="run_provenance")],
-                                )
-                                break
                 selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
                 if selected is not None:
                     promoted_rel = promote_receipt_to_tracked(root, selected)
@@ -2137,6 +2195,7 @@ def apply_curation_delta(
                             )
                         ],
                     )
+                validated_arts = _backfill_numeric_run_id(root, proposal, validated_arts, eff_evidence)
 
                 effective_status = proposal.status
                 if effective_status == EpistemicStatus.ACCEPTED:
@@ -2161,7 +2220,6 @@ def apply_curation_delta(
                         conventions_sha256=conv_sha,
                         report=report,
                         expected_hashes=expected_hashes,
-                        edges_by_source=edges_by_source,
                     )
                     refreshed = kg.get_node(safe_id)
                     if refreshed is not None:
@@ -2187,7 +2245,6 @@ def apply_curation_delta(
                             conventions_sha256=conv_sha,
                             report=report,
                             expected_hashes=expected_hashes,
-                            edges_by_source=edges_by_source,
                         )
                         refreshed = kg.get_node(dup.id)
                         if refreshed is not None:
@@ -2312,6 +2369,7 @@ def apply_curation_delta(
                             )
                         ],
                     )
+                validated_arts = _backfill_numeric_run_id(root, proposal, validated_arts, eff_evidence)
 
                 effective_status = proposal.status
                 if effective_status == EpistemicStatus.ACCEPTED:
@@ -2335,7 +2393,6 @@ def apply_curation_delta(
                     conventions_sha256=conv_sha,
                     report=report,
                     expected_hashes=expected_hashes,
-                    edges_by_source=edges_by_source,
                 )
                 refreshed = kg.get_node(existing.id)
                 if refreshed is not None:
@@ -2386,16 +2443,18 @@ def apply_curation_delta(
                             existing_edge_keys.discard(edge_key)
                             continue
                     try:
-                        kg.remove_edge(src, tgt, edge_prop.kind, actor="curator")
-                    except Exception as exc:
+                        kg.remove_edge(
+                            src,
+                            tgt,
+                            edge_prop.kind,
+                            actor="curator",
+                            expected_markdown_sha256=expected_hashes.get(src) or "absent",
+                        )
+                    except KeyError as exc:
                         report.warnings.append(
                             f"Skipped remove_edge {src} -[{edge_prop.kind.value}]-> {tgt}: {exc}"
                         )
                         continue
-                    source_edges = [
-                        e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key
-                    ]
-                    edges_by_source[src] = source_edges
                     expected_hashes.update(kg._current_disk_hashes([src]))
                     existing_edge_keys.discard(edge_key)
                     report.removed_edges += 1
@@ -2436,14 +2495,11 @@ def apply_curation_delta(
                         actor="curator",
                         expected_markdown_sha256=expected_hashes.get(src) or "absent",
                     )
-                except Exception as exc:
+                except KeyError as exc:
                     report.warnings.append(
                         f"Skipped add_edge {src} -[{edge_prop.kind.value}]-> {tgt}: {exc}"
                     )
                     continue
-                source_edges = [e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key]
-                source_edges.append(edge)
-                edges_by_source[src] = source_edges
                 expected_hashes.update(kg._current_disk_hashes([src]))
                 existing_edge_keys.add(edge_key)
                 report.created_edges += 1
@@ -2484,7 +2540,7 @@ def apply_curation_delta(
                     actor="curator",
                     expected_markdown_sha256=expected_hashes.get(tgt_id) or "absent",
                 )
-                expected_hashes.update(kg._current_disk_hashes(set(expected_hashes) | {tgt_id}))
+                expected_hashes.update(kg._current_disk_hashes([tgt_id]))
                 cur_state.curator_last_semantic_sha256[tgt_id] = saved_retired.semantic_sha256()
                 nodes_by_id[tgt_id] = saved_retired
                 if tgt_id not in report.updated_claims:
@@ -2500,9 +2556,20 @@ def apply_curation_delta(
                 )
                 report.proposals_created.append(pr.proposal_id)
         except Exception:
-            if report.created_claims or report.updated_claims:
+            written_ids = set(report.created_claims) | set(report.updated_claims)
+            written_watermarks = {
+                cid: cur_state.curator_last_semantic_sha256[cid]
+                for cid in written_ids
+                if cid in cur_state.curator_last_semantic_sha256
+            }
+            if written_watermarks:
                 with contextlib.suppress(Exception):
-                    save_curator_state(cur_state, resolved_state_path)
+                    update_curator_watermarks(
+                        root,
+                        updates=written_watermarks,
+                        create_if_missing=True,
+                        state_path=resolved_state_path,
+                    )
             raise
 
         # 4. Persist updated CuratorState atomically
@@ -2540,13 +2607,9 @@ def _update_and_save_state(
             [*state.last_receipt_ids, *stage_a.observed_receipt_ids]
         )
     else:
-        curatable_runs = [
-            r
-            for r in workspace_runs
-            if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.CANCELLED}
-        ]
+        curatable_runs = [r for r in workspace_runs if _is_curatable_run(r)]
         state.last_run_ids = _dedupe_ordered(
-            [*state.last_run_ids, *(r.run_id for r in curatable_runs)]
+            [*state.last_run_ids, *(_run_watermark_key(r) for r in curatable_runs)]
         )
         state.last_receipt_ids = _dedupe_ordered(
             [*state.last_receipt_ids, *(r.receipt_id for r in passing_receipts)]

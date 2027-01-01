@@ -60,9 +60,13 @@ def resolve_agy_bin(env: Mapping[str, str] | None = None) -> str:
     src_env = os.environ if env is None else env
     override = str(src_env.get("AGY_BIN") or "").strip()
     if override:
-        return override
+        expanded = os.path.expanduser(override)
+        if os.sep in expanded or (os.altsep and os.altsep in expanded):
+            return os.path.abspath(expanded)
+        found_override = shutil.which(expanded, path=src_env.get("PATH"))
+        return os.path.abspath(found_override) if found_override else expanded
     found = shutil.which("agy", path=src_env.get("PATH"))
-    return found or "agy"
+    return os.path.abspath(found) if found else "agy"
 
 
 def resolve_benchmarks_root(override: Path | None = None) -> Path:
@@ -251,7 +255,7 @@ def prepare_sandbox(
     env["LANG"] = "C.UTF-8"
     env["LC_ALL"] = "C.UTF-8"
 
-    mpl_dir = workspace.parent / f".mplconfig-{arm}"
+    mpl_dir = workspace.parent / f".mplconfig-{workspace.name}"
     mpl_dir.mkdir(parents=True, exist_ok=True)
     env["MPLCONFIGDIR"] = str(mpl_dir)
 

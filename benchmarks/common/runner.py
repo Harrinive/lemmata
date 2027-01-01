@@ -18,7 +18,9 @@ import re
 import shutil
 import signal
 import subprocess
+import sys
 import time
+import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
@@ -256,37 +258,98 @@ def _run_post_turn_lemmata_passes(
     }
 
 
+_SAFE_SEED_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_-]{0,31}$")
+_SAFE_SLURM_TOKEN_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
+_SAFE_SLURM_HOST_RE = re.compile(
+    r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,63}@)?[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$"
+)
+_SAFE_SLURM_SCRATCH_RE = re.compile(r"^[A-Za-z0-9_/][A-Za-z0-9_./-]{0,255}$")
+
+
 def _sanitize_seed(seed: str | None) -> str | None:
     if seed is None:
         return None
-    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "", str(seed).strip())
-    if not cleaned:
-        raise ValueError(f"Invalid --seed value: {seed!r}")
-    return cleaned
+    raw = str(seed).strip()
+    if not _SAFE_SEED_RE.fullmatch(raw):
+        raise ValueError(
+            f"Invalid --seed value {seed!r}; expected 1-32 chars matching [A-Za-z0-9][A-Za-z0-9_-]*."
+        )
+    return raw
 
 
-def _cleanup_slurm_jobs(*, slurm_host: str, slurm_user: str | None, run_tag: str) -> None:
+def _validate_slurm_args(
+    *,
+    slurm_host: str | None,
+    slurm_account: str | None,
+    slurm_partition: str | None,
+    slurm_scratch: str | None,
+    slurm_user: str | None,
+) -> tuple[str | None, str | None, str | None, str | None, str | None]:
+    host = slurm_host.strip() if slurm_host is not None else None
+    account = slurm_account.strip() if slurm_account is not None else None
+    partition = slurm_partition.strip() if slurm_partition is not None else None
+    scratch = slurm_scratch.strip() if slurm_scratch is not None else None
+    user = slurm_user.strip() if slurm_user is not None else None
+    if not host:
+        if any(v for v in (account, partition, scratch, user)):
+            raise ValueError("--slurm-account/partition/scratch/user require --slurm-host")
+        return None, None, None, None, None
+    if not _SAFE_SLURM_HOST_RE.fullmatch(host):
+        raise ValueError(f"Invalid --slurm-host value: {slurm_host!r}")
+    if account and not _SAFE_SLURM_TOKEN_RE.fullmatch(account):
+        raise ValueError(f"Invalid --slurm-account value: {slurm_account!r}")
+    if partition and not _SAFE_SLURM_TOKEN_RE.fullmatch(partition):
+        raise ValueError(f"Invalid --slurm-partition value: {slurm_partition!r}")
+    if user and not _SAFE_SLURM_TOKEN_RE.fullmatch(user):
+        raise ValueError(f"Invalid --slurm-user value: {slurm_user!r}")
+    if scratch and (not _SAFE_SLURM_SCRATCH_RE.fullmatch(scratch) or ".." in Path(scratch).parts):
+        raise ValueError(f"Invalid --slurm-scratch value: {slurm_scratch!r}")
+    return host, account or None, partition or None, scratch or None, user or None
+
+
+def _cleanup_slurm_jobs(*, slurm_host: str, slurm_user: str | None, run_tag: str) -> dict[str, Any]:
     if not slurm_host or not run_tag:
-        return
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", slurm_host):
-        return
-    if not re.fullmatch(r"[A-Za-z0-9_.-]+", run_tag):
-        return
-    user_flag = f"-u {slurm_user}" if (slurm_user and re.fullmatch(r"[A-Za-z0-9_.-]+", slurm_user)) else "-u $USER"
+        return {"attempted": False, "ok": True, "reason": "missing_host_or_tag"}
+    if not _SAFE_SLURM_HOST_RE.fullmatch(slurm_host):
+        return {"attempted": False, "ok": False, "reason": "invalid_slurm_host"}
+    if not _SAFE_SLURM_TOKEN_RE.fullmatch(run_tag):
+        return {"attempted": False, "ok": False, "reason": "invalid_run_tag"}
+    if slurm_user and not _SAFE_SLURM_TOKEN_RE.fullmatch(slurm_user):
+        return {"attempted": False, "ok": False, "reason": "invalid_slurm_user"}
+    user_flag = f"-u {slurm_user}" if slurm_user else "-u \"$USER\""
     remote_cmd = (
-        f"squeue -h -o '%i %j' {user_flag} | "
-        f"awk -v p='{run_tag}' 'index($2, p)==1 {{print $1}}' | "
-        "xargs -r scancel"
+        f"jobs=$(squeue -h -o '%i %j' {user_flag} | "
+        f"awk -v p='{run_tag}' '$2 == p || index($2, p \"-\") == 1 {{print $1}}'); "
+        'if [ -n "$jobs" ]; then scancel $jobs; fi'
     )
-    with contextlib.suppress(Exception):
-        subprocess.run(
-            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", slurm_host, remote_cmd],
+    try:
+        proc = subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", "--", slurm_host, remote_cmd],
             stdin=subprocess.DEVNULL,
             capture_output=True,
             text=True,
             timeout=25.0,
             check=False,
         )
+        ok = proc.returncode == 0
+        if not ok:
+            print(
+                f"Warning: Slurm cleanup on {slurm_host} for tag {run_tag} exited {proc.returncode}: "
+                f"{proc.stderr.strip()[:200]}",
+                file=sys.stderr,
+            )
+        return {
+            "attempted": True,
+            "ok": ok,
+            "exit_code": proc.returncode,
+            "stderr_tail": proc.stderr[-300:],
+        }
+    except Exception as exc:
+        print(
+            f"Warning: Slurm cleanup on {slurm_host} for tag {run_tag} failed: {exc}",
+            file=sys.stderr,
+        )
+        return {"attempted": True, "ok": False, "error": str(exc)[:300]}
 
 
 def run_openphysics_arm(
@@ -313,31 +376,42 @@ def run_openphysics_arm(
     """Run one arm (`baseline` or `lemmata`) of an OpenPhysics-Bench task end to end."""
     dirs = ensure_external_dirs(benchmarks_root)
     safe_seed = _sanitize_seed(seed)
+    v_host, v_account, v_partition, v_scratch, v_user = _validate_slurm_args(
+        slurm_host=slurm_host,
+        slurm_account=slurm_account,
+        slurm_partition=slurm_partition,
+        slurm_scratch=slurm_scratch,
+        slurm_user=slurm_user,
+    )
     arm_subdir = f"{arm}-s{safe_seed}" if safe_seed is not None else arm
 
     slurm_config: dict[str, str] | None = None
     slurm_profile: HostProfile | None = None
     run_tag = ""
-    if slurm_host:
-        short_task = re.sub(r"[^A-Za-z0-9-]+", "", task_id)[:10]
-        run_tag = f"opb-{short_task}-{arm[0]}-{os.getpid()}"
+    if v_host:
+        short_task = re.sub(r"[^A-Za-z0-9-]+", "", task_id)[:10] or "task"
+        rand_hex = uuid.uuid4().hex[:6]
+        run_tag = f"opb-{short_task}-{arm[0]}-{os.getpid()}-{rand_hex}"
         if safe_seed is not None:
             run_tag = f"{run_tag}-s{safe_seed[:6]}"
+        scratch_base = (v_scratch or "/scratch").rstrip("/") or "/scratch"
+        run_scratch = f"{scratch_base}/{run_tag}"
         slurm_config = {
-            "host": slurm_host,
-            "account": slurm_account or "",
-            "partition": slurm_partition or "short",
-            "scratch": slurm_scratch or "/scratch",
+            "host": v_host,
+            "account": v_account or "",
+            "partition": v_partition or "short",
+            "scratch": scratch_base,
             "run_tag": run_tag,
         }
         slurm_profile = HostProfile(
-            name=slurm_host,
-            ssh_alias=slurm_host,
+            name=v_host,
+            ssh_alias=v_host,
             role="compute_cluster",
             scheduler="slurm",
-            scratch_root=slurm_scratch or None,
-            default_account=slurm_account or None,
-            default_partition=slurm_partition or None,
+            work_root=run_scratch,
+            scratch_root=run_scratch,
+            default_account=v_account,
+            default_partition=v_partition or "short",
             notes=f"Benchmark Slurm job prefix: {run_tag}",
         )
 
@@ -405,6 +479,16 @@ def run_openphysics_arm(
     stdout_path = arm_out_dir / "stdout.jsonl"
     stderr_path = arm_out_dir / "stderr.log"
     reply_path = arm_out_dir / "reply.txt"
+    slurm_cleanup: dict[str, Any] | None = None
+    prev_sigterm = None
+    installed_sigterm = False
+    if v_host and run_tag:
+        with contextlib.suppress(ValueError, OSError):
+            def _handle_sigterm(_signum: int, _frame: Any) -> None:
+                raise SystemExit(128 + signal.SIGTERM)
+
+            prev_sigterm = signal.signal(signal.SIGTERM, _handle_sigterm)
+            installed_sigterm = True
     try:
         res = run_agy(
             task.prompt,
@@ -418,17 +502,20 @@ def run_openphysics_arm(
             stderr_path=stderr_path,
         )
     finally:
-        if slurm_host and run_tag:
-            _cleanup_slurm_jobs(slurm_host=slurm_host, slurm_user=slurm_user, run_tag=run_tag)
+        if installed_sigterm and prev_sigterm is not None:
+            with contextlib.suppress(ValueError, OSError):
+                signal.signal(signal.SIGTERM, prev_sigterm)
+        if v_host and run_tag:
+            slurm_cleanup = _cleanup_slurm_jobs(
+                slurm_host=v_host, slurm_user=v_user, run_tag=run_tag
+            )
     reply_path.write_text(res.assistant_text, encoding="utf-8")
 
     _write_json(
         status_path,
         {
             "state": "grading",
-            "run_id": run_id,
-            "task_id": task_id,
-            "arm": arm,
+            **status_base,
             "wall_seconds": res.wall_seconds,
             "exit_code": res.exit_code,
             "updated_at": _utc_stamp(),
@@ -448,9 +535,7 @@ def run_openphysics_arm(
             status_path,
             {
                 "state": "curating",
-                "run_id": run_id,
-                "task_id": task_id,
-                "arm": arm,
+                **status_base,
                 "wall_seconds": res.wall_seconds,
                 "exit_code": res.exit_code,
                 "updated_at": _utc_stamp(),
@@ -487,6 +572,7 @@ def run_openphysics_arm(
         "arm": arm,
         "seed": safe_seed,
         "slurm_run_tag": run_tag or None,
+        "slurm_cleanup": slurm_cleanup,
         "host": os.uname().nodename,
         "model": model,
         "reported_model": res.reported_model,
@@ -517,9 +603,7 @@ def run_openphysics_arm(
         status_path,
         {
             "state": "done",
-            "run_id": run_id,
-            "task_id": task_id,
-            "arm": arm,
+            **status_base,
             "reward": grade.score,
             "valid": grade.details.get("valid"),
             "milestone": grade.details.get("milestone"),
@@ -705,6 +789,17 @@ def main(argv: list[str] | None = None) -> int:
     if args.suite == "openphysics":
         if not args.task:
             parser.error("--suite openphysics requires --task <task-id>")
+        try:
+            _sanitize_seed(args.seed)
+            _validate_slurm_args(
+                slurm_host=args.slurm_host,
+                slurm_account=args.slurm_account,
+                slurm_partition=args.slurm_partition,
+                slurm_scratch=args.slurm_scratch,
+                slurm_user=args.slurm_user,
+            )
+        except ValueError as exc:
+            parser.error(str(exc))
         dataset_dir = (args.dataset_dir or (root / "datasets" / "openphysics-bench")).expanduser().resolve()
         opb_py = Path(os.path.abspath(str((args.opb_python or (root / "opb-venv" / "bin" / "python")).expanduser())))
         if not opb_py.is_file():

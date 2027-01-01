@@ -2786,16 +2786,27 @@ def analyze_knowledge_graph(
             and not _is_scaffold_boilerplate_family(fam)
         ]
 
+        all_scanned_files: set[str] = set()
+        all_family_dirs: list[str] = []
+        for fam in inventory.families:
+            for fpath in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files):
+                all_scanned_files.add(fpath)
+            if fam.directory:
+                all_family_dirs.append(fam.directory.rstrip("/"))
+
         file_to_families: dict[str, set[str]] = defaultdict(set)
         dir_to_families: dict[str, set[str]] = defaultdict(set)
-        dir_family_counts: dict[str, int] = defaultdict(int)
         for fam in eligible:
             for fpath in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files):
                 file_to_families[fpath].add(fam.family_id)
             if fam.directory:
                 dkey = fam.directory.rstrip("/")
                 dir_to_families[dkey].add(fam.family_id)
-                dir_family_counts[dkey] += 1
+
+        subtree_family_counts: dict[str, int] = {
+            dkey: sum(1 for d in all_family_dirs if d == dkey or d.startswith(dkey + "/"))
+            for dkey in dir_to_families
+        }
 
         fam_claims: dict[str, set[str]] = {fam.family_id: set() for fam in eligible}
         for node in nodes:
@@ -2809,13 +2820,22 @@ def analyze_knowledge_graph(
                 for fid in direct_fids:
                     fam_claims[fid].add(node.id)
                 is_dir_art = (root / checked).is_dir()
-                if is_dir_art or not direct_fids:
+                if is_dir_art:
+                    checked_dir = checked.rstrip("/")
                     for dprefix, fids in dir_to_families.items():
-                        if checked == dprefix or (
-                            checked.startswith(dprefix + "/")
-                            and (is_dir_art or dir_family_counts[dprefix] == 1)
-                        ):
+                        if dprefix == checked_dir or dprefix.startswith(checked_dir + "/"):
                             for fid in fids:
+                                fam_claims[fid].add(node.id)
+                elif not direct_fids and checked not in all_scanned_files:
+                    enclosing = [
+                        dprefix
+                        for dprefix in dir_to_families
+                        if checked.startswith(dprefix + "/")
+                    ]
+                    if enclosing:
+                        most_specific = max(enclosing, key=len)
+                        if subtree_family_counts.get(most_specific, 0) == 1:
+                            for fid in dir_to_families[most_specific]:
                                 fam_claims[fid].add(node.id)
 
         for fam in eligible:

@@ -25,17 +25,13 @@ _LABEL_CALL_NAMES = frozenset(
 _PLOTTING_IMPORTS = frozenset(
     {"matplotlib", "pylab", "seaborn", "plotly", "bokeh", "altair", "plotnine", "holoviews"}
 )
-_PLOTTING_CALL_ATTRS = frozenset(
+_UNCONDITIONAL_PLOTTING_ATTRS = frozenset(
     {
         "savefig",
         "subplots",
-        "figure",
         "set_xlabel",
         "set_ylabel",
         "set_title",
-        "xlabel",
-        "ylabel",
-        "title",
         "suptitle",
         "twinx",
         "twiny",
@@ -44,10 +40,49 @@ _PLOTTING_CALL_ATTRS = frozenset(
         "pcolormesh",
         "contourf",
         "errorbar",
+        "matshow",
+        "update_layout",
+        "write_image",
+    }
+)
+_RECEIVER_PLOTTING_ATTRS = frozenset(
+    {
+        "plot",
+        "scatter",
+        "hist",
+        "bar",
+        "barh",
+        "contour",
+        "semilogy",
+        "semilogx",
+        "loglog",
+        "fill_between",
+        "axhline",
+        "axvline",
+        "boxplot",
+        "violinplot",
+        "xlabel",
+        "ylabel",
+        "title",
+        "figure",
         "legend",
     }
 )
-_PLOT_RECEIVER_NAMES = frozenset({"plt", "ax", "axes", "fig", "sns", "go", "px"})
+_PLOT_RECEIVER_RE = re.compile(r"^(?:plt|sns|go|px|fig\d*|figure\d*|ax\d*|axes\d*|axs\d*)$")
+
+
+def _extract_receiver_name(expr: ast.AST) -> str | None:
+    """Unwrap subscript/attribute chains (`axes[0]`, `self.ax`) to the innermost receiver name."""
+    cur = expr
+    while True:
+        if isinstance(cur, ast.Subscript):
+            cur = cur.value
+        elif isinstance(cur, ast.Attribute):
+            return cur.attr
+        elif isinstance(cur, ast.Name):
+            return cur.id
+        else:
+            return None
 
 
 def _is_plotting_script(tree: ast.AST) -> bool:
@@ -63,15 +98,15 @@ def _is_plotting_script(tree: ast.AST) -> bool:
         elif isinstance(node, ast.Call):
             func = node.func
             if isinstance(func, ast.Attribute):
-                if func.attr in _PLOTTING_CALL_ATTRS:
+                if func.attr in _UNCONDITIONAL_PLOTTING_ATTRS:
                     return True
-                if (
-                    isinstance(func.value, ast.Name)
-                    and func.value.id in _PLOT_RECEIVER_NAMES
-                    and func.attr in {"plot", "scatter", "hist", "bar", "contour"}
-                ):
-                    return True
+                if func.attr in _RECEIVER_PLOTTING_ATTRS:
+                    recv = _extract_receiver_name(func.value)
+                    if recv is not None and _PLOT_RECEIVER_RE.match(recv):
+                        return True
     return False
+
+
 _MATH_SPAN_RE = re.compile(r"\$\$[^$]*\$\$|\$[^$\n]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
 _SNAKE_CODE_KEY_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b")
 _DOTTED_CODE_KEY_RE = re.compile(r"\b(?:num|phys|cfg|params|sim)\.[A-Za-z_][A-Za-z0-9_]*\b")
@@ -148,7 +183,7 @@ def lint_plotting_script(
     try:
         source = abs_path.read_text(encoding="utf-8", errors="ignore")
         tree = ast.parse(source, filename=display_path)
-    except (OSError, SyntaxError):
+    except (OSError, SyntaxError, ValueError):
         return []
 
     if not _is_plotting_script(tree):

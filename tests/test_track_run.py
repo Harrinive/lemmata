@@ -804,10 +804,12 @@ def test_track_run_cancelled_extracts_observables_and_triggers_curate(
     import threading
     from contextlib import suppress
 
+    ready_flag = tmp_path / "ready.flag"
     script = tmp_path / "emit_then_sleep.py"
     script.write_text(
-        "import time\n"
+        "import pathlib, time\n"
         "print('METRICS_JSON: {\"checkpoint_val\": 42.5}', flush=True)\n"
+        f"pathlib.Path({str(ready_flag)!r}).write_text('ok', encoding='utf-8')\n"
         "time.sleep(30)\n",
         encoding="utf-8",
     )
@@ -828,7 +830,10 @@ def test_track_run_cancelled_extracts_observables_and_triggers_curate(
             import os
             import time
 
-            time.sleep(0.5)
+            deadline = time.monotonic() + 10.0
+            while not ready_flag.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            time.sleep(0.05)
             with suppress(ProcessLookupError):
                 os.kill(p.pid, signal.SIGTERM)
 

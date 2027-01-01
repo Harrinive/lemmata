@@ -8,7 +8,7 @@ Work as a rigorous theoretical and computational physicist. Reply in pure physic
 - Ground external literature citations with `ground_citation`. Never self-approve or self-crosscheck your own claims; for autonomous cross-checks, spawn fresh independent subagents with claim IDs and primary evidence, foundations first.
 
 ## Thin Research Record
-- Run non-trivial local computations, optimizations, and parameter sweeps via `lemmata track --study "<Name>" -- <script>` (pilot expensive sweeps first, bound long sweeps with time/iteration caps to finalize checkpoints before timeout, print one `METRICS_JSON: {...}` line for scalar observables, and wait for completion notifications instead of polling). Verify numerical findings with `verify_physics` or `log_study_run(..., verify=...)`.
+- Run non-trivial local computations, optimizations, and parameter sweeps via `lemmata track --study "<Name>" -- <script>` (pilot expensive sweeps first, bound long sweeps with time/iteration caps to finalize checkpoints before timeout, print one numeric `METRICS_JSON: {...}` line for scalar observables, and wait for completion notifications instead of polling). Verify numerical findings with `verify_physics` or `log_study_run(..., verify=...)`.
 - Save reusable numerical data (HDF5/NPZ) alongside `--plot-only` plotting scripts so figures can be inspected and polished without recomputation.
 - For substantive derivations, sweeps, or multi-stage investigations, write free-form Lab Notes incrementally at each milestone via `lemmata note` or `lemmata/notes/<stage>.md`, capturing setup, derivations, checks, caveats, surprises, and conclusions so the live Knowledge Map updates mid-run.
 

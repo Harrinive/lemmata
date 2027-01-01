@@ -104,7 +104,7 @@ def test_proposal_preserves_raw_human_metadata(graph, monkeypatch, phase):
         assert graph.get_node('A').statement == 'Original'
 
 
-@pytest.mark.parametrize('route', ['edge', 'create'])
+@pytest.mark.parametrize('route', ['edge', 'remove_edge', 'create'])
 def test_curator_late_edit_is_guarded_on_all_write_routes(graph, monkeypatch, route):
     import lemmata_kg.curator as curator
     from lemmata_kg.markdown_store import render_claim_markdown
@@ -117,6 +117,16 @@ def test_curator_late_edit_is_guarded_on_all_write_routes(graph, monkeypatch, ro
             return result
         monkeypatch.setattr(curator, 'is_claim_protected', check)
         delta = CurationDelta(new_edges=[{'source': 'A', 'target': 'B', 'kind': 'cites'}])
+    elif route == 'remove_edge':
+        graph.add_edge(KnowledgeEdge(source='A', target='B', kind='cites'))
+        original = curator.is_claim_protected
+        path = graph.store.claim_path('A')
+        def check(node, watermarks):
+            result = original(node, watermarks)
+            path.write_text(path.read_text().replace('Original', 'Human correction'))
+            return result
+        monkeypatch.setattr(curator, 'is_claim_protected', check)
+        delta = CurationDelta(new_edges=[{'source': 'A', 'target': 'B', 'kind': 'cites', 'remove': True}])
     else:
         original = curator._validate_artifacts_for_claim
         path = graph.store.claim_path('C')
@@ -128,6 +138,37 @@ def test_curator_late_edit_is_guarded_on_all_write_routes(graph, monkeypatch, ro
     with pytest.raises(ValueError, match='changed|conflict'):
         apply_curation_delta(graph.project_root, delta, engine=graph)
     assert 'Human correction' in path.read_text()
+
+
+def test_curator_sibling_late_edit_survives_earlier_claim_update(graph, monkeypatch):
+    import lemmata_kg.curator as curator
+    b_saved = graph.upsert_node(ClaimNode(id='B', title='B', statement='Initial B', curated_by='curator'))
+    update_curator_watermarks(graph.project_root, updates={'B': b_saved.semantic_sha256()}, create_if_missing=True)
+    path_b = graph.store.claim_path('B')
+    original_upsert = graph.upsert_node
+    injected = False
+
+    def upsert_with_sibling_edit(node, *args, **kwargs):
+        nonlocal injected
+        res = original_upsert(node, *args, **kwargs)
+        if node.id == 'A' and not injected:
+            injected = True
+            path_b.write_text(path_b.read_text().replace('Initial B', 'Human B correction'))
+        return res
+
+    monkeypatch.setattr(graph, 'upsert_node', upsert_with_sibling_edit)
+    delta = CurationDelta(
+        update_claims=[
+            ClaimProposalDelta(id='A', title='A', statement='Curator A update'),
+            ClaimProposalDelta(id='B', title='B', statement='Curator B overwrite attempt'),
+        ]
+    )
+    with pytest.raises(ValueError, match='changed|conflict'):
+        apply_curation_delta(graph.project_root, delta, engine=graph)
+    assert 'Human B correction' in path_b.read_text()
+    # Earlier committed claim A still had its watermark synced on disk
+    st, _ = curator.load_curator_state(graph.project_root / curator.DEFAULT_STATE_REL)
+    assert st.curator_last_semantic_sha256.get('A') == graph.get_node('A').semantic_sha256()
 
 
 def test_structural_proposal_new_neighbor_during_simulation(graph, monkeypatch):
