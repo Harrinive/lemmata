@@ -565,3 +565,84 @@ def test_iter4_agy_bin_judge_data_seed_and_symmetric_slurm(
     assert len(cleaned_tags) == 1
     assert cleaned_tags[0][0] == "cluster-alias"
     assert cleaned_tags[0][1] == "testuser"
+
+
+@pytest.mark.unit
+def test_agy_runner_streams_prompt_via_stdin_without_argv_leak(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from benchmarks.common.agy_runner import build_agy_command
+
+    secret = "CANARY-SECRET-PROMPT-XYZ"
+    argv = build_agy_command(secret, model="gemini-4-neon-low", timeout_s=30.0)
+    assert "-p=" in argv
+    assert "--input-format" in argv
+    assert argv[argv.index("--input-format") + 1] == "stream-json"
+    assert all(secret not in part for part in argv)
+
+    captured_stdin: list[bytes] = []
+    real_popen = subprocess.Popen
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        assert kwargs.get("stdin") == subprocess.PIPE
+        assert all(secret not in part for part in cmd)
+        helper = (
+            "import json, sys\n"
+            "raw = sys.stdin.read()\n"
+            "print(json.dumps({'event': 'result', 'result': {'status': 'SUCCESS', 'response': raw}}))\n"
+        )
+        return real_popen(
+            [sys.executable, "-c", helper],
+            cwd=kwargs.get("cwd"),
+            env=kwargs.get("env"),
+            stdin=kwargs.get("stdin"),
+            stdout=kwargs.get("stdout"),
+            stderr=kwargs.get("stderr"),
+            start_new_session=kwargs.get("start_new_session", False),
+        )
+
+    monkeypatch.setattr(subprocess, "Popen", fake_popen)
+    res = run_agy(secret, cwd=tmp_path, model="gemini-4-neon-low", timeout_s=15.0)
+    captured_stdin.append(res.assistant_text.encode("utf-8"))
+    assert res.exit_code == 0
+    assert all(secret not in part for part in res.argv)
+    payload = json.loads(res.assistant_text)
+    assert payload == {"event": "user", "message": {"content": secret}}
+
+
+@pytest.mark.unit
+def test_openphysics_adapter_honors_check_timeout_above_600s(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    dataset_dir = tmp_path / "ds_to"
+    tdir = _make_fake_opb_dataset(dataset_dir, task_id="long-check")
+    (tdir / "tests" / "judge.json").write_text(
+        json.dumps({"points": "anchors", "check_timeout_sec": 1800}),
+        encoding="utf-8",
+    )
+    adapter = OpenPhysicsAdapter(python_bin=sys.executable)
+    assert adapter.max_grade_timeout_s == pytest.approx(3600.0)
+    task = adapter.load_tasks(dataset_dir, ["long-check"])[0]
+    sandbox = tmp_path / "sb_to"
+    (sandbox / "submission").mkdir(parents=True)
+
+    seen_timeouts: list[float | None] = []
+
+    class FakeProc:
+        pid = 12345
+        returncode = 0
+
+        def communicate(self, timeout: float | None = None) -> tuple[str, str]:
+            seen_timeouts.append(timeout)
+            return json.dumps({"valid": True, "score": 100.0, "milestone": "L4"}) + "\n", ""
+
+    monkeypatch.setattr(
+        "benchmarks.adapters.openphysics.subprocess.Popen",
+        lambda *args, **kwargs: FakeProc(),
+    )
+    grade = adapter.grade(task, sandbox, dataset_dir)
+    assert grade.passed is True
+    assert grade.score == pytest.approx(100.0)
+    assert seen_timeouts == [1800.0]

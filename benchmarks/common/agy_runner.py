@@ -7,6 +7,7 @@ import os
 import selectors
 import signal
 import subprocess
+import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -41,6 +42,12 @@ class AgyRunResult:
     timed_out: bool = False
 
 
+def encode_agy_stream_prompt(prompt: str) -> bytes:
+    """Encode a single user prompt as NDJSON for `agy --input-format stream-json`."""
+    payload = {"event": "user", "message": {"content": prompt}}
+    return (json.dumps(payload, ensure_ascii=False) + "\n").encode("utf-8")
+
+
 def build_agy_command(
     prompt: str,
     *,
@@ -49,17 +56,31 @@ def build_agy_command(
     no_server: bool = True,
     agy_bin: str = "agy",
     extra_args: Sequence[str] = (),
+    prompt_via_stdin: bool = True,
 ) -> list[str]:
     """Construct a reproducible non-interactive `agy -p` argv list."""
-    argv = [
-        agy_bin,
-        f"-p={prompt}",
-        "--model",
-        model,
-        "--output-format",
-        "stream-json",
-        "--dangerously-skip-permissions",
-    ]
+    if prompt_via_stdin:
+        argv = [
+            agy_bin,
+            "-p=",
+            "--model",
+            model,
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+        ]
+    else:
+        argv = [
+            agy_bin,
+            f"-p={prompt}",
+            "--model",
+            model,
+            "--output-format",
+            "stream-json",
+            "--dangerously-skip-permissions",
+        ]
     if no_server:
         argv.append("--no-server")
     if timeout_s > 0:
@@ -184,6 +205,7 @@ def run_agy(
     extra_args: Sequence[str] = (),
     stdout_path: Path | None = None,
     stderr_path: Path | None = None,
+    prompt_via_stdin: bool = True,
 ) -> AgyRunResult:
     """Execute `agy -p` inside `cwd` with bounded process-group supervision."""
     argv = build_agy_command(
@@ -193,6 +215,7 @@ def run_agy(
         no_server=no_server,
         agy_bin=agy_bin,
         extra_args=extra_args,
+        prompt_via_stdin=prompt_via_stdin,
     )
     t0 = time.monotonic()
     outer_timeout = timeout_s + 20.0 if timeout_s > 0 else 600.0
@@ -202,6 +225,7 @@ def run_agy(
     stdout_fh = None
     stderr_fh = None
     proc: subprocess.Popen[bytes] | None = None
+    stdin_thread: threading.Thread | None = None
 
     try:
         if stdout_path is not None:
@@ -215,11 +239,25 @@ def run_agy(
             argv,
             cwd=cwd,
             env=dict(env) if env is not None else None,
-            stdin=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if prompt_via_stdin else subprocess.DEVNULL,
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             start_new_session=True,
         )
+
+        if prompt_via_stdin and proc.stdin is not None:
+            stdin_pipe = proc.stdin
+            payload_bytes = encode_agy_stream_prompt(prompt)
+
+            def _feed_stdin() -> None:
+                with suppress(BrokenPipeError, OSError, ValueError):
+                    stdin_pipe.write(payload_bytes)
+                    stdin_pipe.flush()
+                with suppress(BrokenPipeError, OSError, ValueError):
+                    stdin_pipe.close()
+
+            stdin_thread = threading.Thread(target=_feed_stdin, daemon=True)
+            stdin_thread.start()
 
         with selectors.DefaultSelector() as selector:
             assert proc.stdout is not None and proc.stderr is not None
@@ -254,6 +292,11 @@ def run_agy(
                 with suppress(OSError):
                     fh.close()
         if proc is not None:
+            if proc.stdin is not None:
+                with suppress(OSError, ValueError):
+                    proc.stdin.close()
+            if stdin_thread is not None:
+                stdin_thread.join(timeout=1.0)
             with suppress(ProcessLookupError, PermissionError, OSError):
                 os.killpg(proc.pid, signal.SIGKILL)
             with suppress(subprocess.TimeoutExpired):

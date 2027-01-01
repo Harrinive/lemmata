@@ -26,6 +26,7 @@ from __future__ import annotations
 import argparse
 import ast
 import contextlib
+import ctypes
 import hashlib
 import json
 import math
@@ -41,7 +42,7 @@ import tempfile
 import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -620,6 +621,55 @@ def _compute_code_and_convention_hashes(
     return logic_hash, ast_hash, source_hash, conventions_sha256
 
 
+_PYTHON_EXE_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
+_MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+
+
+def _make_linux_pdeathsig_preexec() -> Callable[[], None] | None:
+    """Return a preexec_fn setting PR_SET_PDEATHSIG=SIGTERM on Linux when single-threaded."""
+    if not sys.platform.startswith("linux") or threading.active_count() != 1:
+        return None
+    try:
+        libc = ctypes.CDLL(None)
+        prctl = libc.prctl
+        prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
+        prctl.restype = ctypes.c_int
+        parent_pid = os.getpid()
+        sig_term = int(signal.SIGTERM)
+    except Exception:
+        return None
+
+    def _set_pdeathsig() -> None:
+        prctl(1, sig_term, 0, 0, 0)
+        if os.getppid() != parent_pid:
+            os.kill(os.getpid(), sig_term)
+
+    return _set_pdeathsig
+
+
+def _terminate_process_group(pgid: int, *, grace_seconds: float = 1.0) -> None:
+    """Send SIGTERM then SIGKILL to a POSIX process group if any member survives."""
+    if os.name != "posix" or pgid <= 0:
+        return
+    try:
+        os.killpg(pgid, 0)
+    except OSError:
+        return
+    with contextlib.suppress(OSError):
+        os.killpg(pgid, signal.SIGTERM)
+    deadline = time.monotonic() + max(0.05, float(grace_seconds))
+    while time.monotonic() < deadline:
+        try:
+            os.killpg(pgid, 0)
+        except ProcessLookupError:
+            return
+        except OSError:
+            return
+        time.sleep(0.05)
+    with contextlib.suppress(OSError):
+        os.killpg(pgid, signal.SIGKILL)
+
+
 def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
     found: list[str] = []
     seen: set[str] = set()
@@ -644,6 +694,31 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
         if rel not in seen:
             seen.add(rel)
             found.append(rel)
+
+    def _add_module_token(mod_name: str) -> None:
+        cleaned = mod_name.strip().strip("'\"")
+        if not cleaned or not _MODULE_NAME_RE.match(cleaned):
+            return
+        mod_rel = Path(*cleaned.split("."))
+        candidates = (
+            mod_rel.with_suffix(".py"),
+            mod_rel / "__main__.py",
+            mod_rel / "__init__.py",
+            Path("src") / mod_rel.with_suffix(".py"),
+            Path("src") / mod_rel / "__main__.py",
+            Path("src") / mod_rel / "__init__.py",
+        )
+        for cand in candidates:
+            try:
+                full = (ws_res / cand).resolve()
+            except OSError:
+                continue
+            if full.is_relative_to(ws_res) and full.is_file():
+                rel = full.relative_to(ws_res).as_posix()
+                if rel not in seen:
+                    seen.add(rel)
+                    found.append(rel)
+                return
 
     _shell_long_arg_opts = {"--rcfile", "--init-file"}
     i = 0
@@ -678,11 +753,32 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
                     inner_tokens = list(lexer)
                 except ValueError:
                     inner_tokens = re.findall(r"[\w./-]+\.py\b", script_str)
-                for inner in inner_tokens:
+                k = 0
+                while k < len(inner_tokens):
+                    inner = inner_tokens[k]
+                    if (
+                        inner == "-m"
+                        and k > 0
+                        and k + 1 < len(inner_tokens)
+                        and _PYTHON_EXE_RE.match(Path(inner_tokens[k - 1].strip("'\"")).name)
+                    ):
+                        _add_module_token(inner_tokens[k + 1])
+                        k += 2
+                        continue
                     _add_py_token(inner, require_existing_for_shell=True)
+                    k += 1
                 i = j + 1
                 continue
             i = max(i + 1, j)
+            continue
+        if (
+            tok == "-m"
+            and i > 0
+            and i + 1 < len(cmd)
+            and _PYTHON_EXE_RE.match(Path(cmd[i - 1].strip("'\"")).name)
+        ):
+            _add_module_token(cmd[i + 1])
+            i += 2
             continue
         _add_py_token(tok)
         i += 1
@@ -1269,6 +1365,7 @@ def run_tracked(
     scientific_intent: str = "",
     auto_register: bool | None = None,
     trigger_curate: bool = True,
+    cancel_grace_seconds: float = 3.0,
 ) -> int:
     """Execute `cmd` while tracking live progress and auto-completing the `RunCard` on exit.
 
@@ -1484,6 +1581,7 @@ def run_tracked(
                     stderr=subprocess.PIPE,
                     bufsize=0,
                     start_new_session=(os.name == "posix"),
+                    preexec_fn=_make_linux_pdeathsig_preexec(),
                 )
                 if interrupted is not None:
                     _forward_signal(interrupted, None)
@@ -1499,13 +1597,40 @@ def run_tracked(
                 t_err.start()
                 t_hb.start()
 
-                rc = proc.wait()
+                escalate_at: float | None = None
+                escalated = False
+                grace_s = max(0.05, float(cancel_grace_seconds))
+                while True:
+                    try:
+                        rc = proc.wait(timeout=0.2)
+                        break
+                    except subprocess.TimeoutExpired:
+                        if interrupted is not None:
+                            if escalate_at is None:
+                                escalate_at = time.monotonic() + grace_s
+                            elif not escalated and time.monotonic() >= escalate_at:
+                                if os.name == "posix":
+                                    with contextlib.suppress(OSError):
+                                        os.killpg(proc.pid, signal.SIGKILL)
+                                else:
+                                    with contextlib.suppress(OSError):
+                                        proc.kill()
+                                escalated = True
+                if escalated and interrupted is not None and rc == -signal.SIGKILL:
+                    rc = -interrupted
                 stop_heartbeat.set()
                 t_out.join(timeout=2.0)
                 t_err.join(timeout=2.0)
                 t_hb.join(timeout=1.0)
         finally:
             stop_heartbeat.set()
+            if proc is not None and os.name == "posix" and (
+                interrupted is not None or rc < 0 or proc.poll() is None
+            ):
+                _terminate_process_group(
+                    proc.pid,
+                    grace_seconds=min(1.0, max(0.05, float(cancel_grace_seconds))),
+                )
             cancel_sigs = {signal.SIGINT, signal.SIGTERM}
             was_cancelled = (interrupted in cancel_sigs) or (rc in (-signal.SIGINT, -signal.SIGTERM))
             with state_lock:
