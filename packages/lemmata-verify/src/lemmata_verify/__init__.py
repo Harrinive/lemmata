@@ -38,7 +38,7 @@ from lemmata_verify.plot_lint import (
     lint_workspace_figures,
 )
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
 
 __all__ = [
     "CitationAuditReport",

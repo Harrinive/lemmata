@@ -5,6 +5,26 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-31
+
+### Added
+- **Two-layer tracked Lab Notes (`lemmata/notes/`) and ADR 0009 three-role workflow (`lemmata-core`, `lemmata-kg`, `lemmata-cli`, `vscode-extension`).**
+  - Added Git-tracked free-form Lab Notes under `lemmata/notes/` (`lemmata_kg.notes`) with SHA-256 change tracking, automatic `role="lab_note"` artifact inference, and first-priority **Lab note** links in the Knowledge Map inspector.
+  - Upgraded the non-blocking **Background Knowledge Curator** (Graph & Prose Mode) to run on capable models (`sonnet` + `reasoning_effort="medium"` / inherited Acpira active model / Codex CLI with OpenAI strict JSON Schema support), ingest `lemmata/notes/*.md` alongside runs, receipts, and figures, support `EdgeProposalDelta(remove=True)` and automatic retirement of unprotected `supersedes` targets, enforce orphan-free question linking, connected core spines, and acyclic cluster dependencies, and preserve human edits via Knowledge PRs.
+- **Two-speed live monitoring and cross-host milestone curation (`lemmata-kg`, `lemmata-cli`, `lemmata-runs`, `plugins/lemmata`, `vscode-extension`).**
+  - Added single-flight debounced milestone curation (`lemmata curate [--async] [--wait-debounce]`, `lemmata track` run-exit hook with `--no-curate` opt-out, Acpira milestone watcher / Slurm poll completion, and bounded frontier cycle curation).
+  - Added top-bar live compute pulse indicator in the Knowledge Map for unlinked active sweeps so human researchers monitor progress in real time without pre-creating claims.
+- **Deterministic plot linter and Visual-Polish Mode Figure Presenter (`lemmata-verify`, `lemmata-kg`, `lemmata-cli`, `plugins/lemmata`).**
+  - Added AST/regex plot linting (`lemmata_verify.plot_lint`) checking mixed/twin y-axes, raw code identifiers (with zero LaTeX `$...$` false positives), shared multi-claim mosaics, and missing captions, wired into `log_study_run` and `GraphStructureAudit`.
+  - Shipped Visual-Polish Mode (`lemmata polish-figures`, `plugins/lemmata/skills/lemmata/figure-polish.md`, `figure_polish_mode` supporting `off | on_lint | always` defaulting to `always` after transmon A/B evidence) guarded by SHA-256 data/contract/solver immutability verification so figures are regenerated strictly via `--plot-only`.
+- **External benchmarks harness split (`benchmarks/`, `demos/`).**
+  - Split the transmon walkthrough demo into `demos/transmon-readout/` and added the isolated external physics benchmark harness scaffold under `benchmarks/`.
+
+### Changed
+- **Role-scoped natural-prose prompts, skills, and canon reconciliation (`plugins/lemmata`, `lemmata-cli`, `docs`, `evals`).**
+  - Rewrote `physics_context.md`, `SKILL.md`, and `corpus.md` into clean role-scoped natural prose (separating Researcher physics focus from delegated Curator/Presenter craft), slimmed MCP tool docstrings, and reconciled cross-canon/ADR alignment (`HARNESS_CANON`, `KG_ORG_CANON`, `UI_UX_CANON`, ADRs `0003`–`0007`).
+  - Added Tier-2 ADR 0009 workflow scenarios (`W1`–`W3`) and refined zero-jargon checks in `evals/run_live_evals.py` to permit Markdown links to tracked `lemmata/` research artifacts while blocking hidden `.lemmata/` and harness-plumbing narration.
+
 ## [0.8.1] - 2026-12-31
 
 ### Added

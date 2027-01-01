@@ -44,7 +44,7 @@ from lemmata_runs.store import (
     compare_runcards_intersection,
 )
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
 
 __all__ = [
     "CodeVersion",

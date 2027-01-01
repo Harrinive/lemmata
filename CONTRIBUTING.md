@@ -65,8 +65,8 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 Pushing a version tag matching `pyproject.toml`, `stack.yaml`, `plugins/lemmata/plugin.json`, and `vscode-extension/package.json` triggers [.github/workflows/release.yml](.github/workflows/release.yml):
 
 ```bash
-git tag v0.8.1
-git push origin v0.8.1
+git tag v0.9.0
+git push origin v0.9.0
 ```
 
 The workflow builds and typechecks the frontend and checks tracked-bundle equality, then runs `scripts/check_release_readiness.py --verify-wheels`, packages the unified Python wheel/sdist and `lemmata-<version>.vsix` from those verified bundles, generates `SHA256SUMS`, and creates a GitHub Release with all assets attached.

@@ -195,7 +195,7 @@ def test_upgrade_reloads_manifest_before_integrations(tmp_path, monkeypatch):
     seen = []
     def run(cmd, cwd):
         if cmd[1:] == ['tool', 'upgrade', 'lemmata']:
-            manifest_path.write_text(initial.replace('0.8.1', '0.8.2'))
+            manifest_path.write_text(initial.replace('0.9.0', '0.8.2'))
             plugin = bundled / 'plugins/lemmata/plugin.json'
             data = json.loads(plugin.read_text())
             data['version'] = '0.8.2'

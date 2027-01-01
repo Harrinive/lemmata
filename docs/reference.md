@@ -1,6 +1,6 @@
 # Lemmata Reference
 
-Operational, CLI, MCP, workspace, and customization reference for Lemmata `0.8.1`. For the visual overview and quick start, see [README.md](../README.md).
+Operational, CLI, MCP, workspace, and customization reference for Lemmata `0.9.0`. For the visual overview and quick start, see [README.md](../README.md).
 
 [Acpira vs standalone MCP](#acpira--vs-code-vs-standalone-mcp) · [Setup paths](#setup-paths-and-manual-mcp-configuration) · [Workspace layout](#workspace-layout-receipts-and-cross-checks) · [CLI reference](#cli-reference) · [MCP server tools](#mcp-server-tools) · [Customize and extend](#customize-and-extend) · [Local development](#local-development-and-figure-regeneration) · [Repository layout](#repository-layout)
 
