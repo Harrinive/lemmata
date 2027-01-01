@@ -2677,6 +2677,31 @@ def test_audit_iteration3_calibration_question_cycles_small_core_task_md_and_dra
     assert any("docs/task" in f or f == "task" for f in audit2.uncovered_families)
 
 
+@pytest.mark.unit
+def test_corpus_family_coverage_does_not_leak_across_sibling_script_families(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "simulation_alpha.py").write_text("def sim(): return 1\n", encoding="utf-8")
+    (scripts / "verify_gamma.py").write_text("assert True\n", encoding="utf-8")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-SIM",
+            kind=ClaimKind.NUMERIC,
+            title="Alpha simulation baseline",
+            statement="Verified simulation alpha.",
+            priority=ClaimPriority.CORE,
+            artifacts=[ArtifactRef(file="scripts/simulation_alpha.py")],
+        ),
+        actor="user",
+    )
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    # Covering one family inside scripts/ must NOT mark unrelated sibling families in scripts/ covered
+    assert "scripts/simulation" in audit.covered_families
+    assert "scripts/verification" in audit.uncovered_families
+
+
 
 
 

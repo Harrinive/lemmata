@@ -22,6 +22,56 @@ _TWIN_AXIS_METHODS = frozenset({"twinx", "twiny", "secondary_yaxis"})
 _LABEL_CALL_NAMES = frozenset(
     {"set_xlabel", "set_ylabel", "set_title", "xlabel", "ylabel", "title", "suptitle"}
 )
+_PLOTTING_IMPORTS = frozenset(
+    {"matplotlib", "pylab", "seaborn", "plotly", "bokeh", "altair", "plotnine", "holoviews"}
+)
+_PLOTTING_CALL_ATTRS = frozenset(
+    {
+        "savefig",
+        "subplots",
+        "figure",
+        "set_xlabel",
+        "set_ylabel",
+        "set_title",
+        "xlabel",
+        "ylabel",
+        "title",
+        "suptitle",
+        "twinx",
+        "twiny",
+        "secondary_yaxis",
+        "imshow",
+        "pcolormesh",
+        "contourf",
+        "errorbar",
+        "legend",
+    }
+)
+_PLOT_RECEIVER_NAMES = frozenset({"plt", "ax", "axes", "fig", "sns", "go", "px"})
+
+
+def _is_plotting_script(tree: ast.AST) -> bool:
+    """Return True when the AST imports a plotting library or invokes plotting APIs."""
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name.split(".")[0] in _PLOTTING_IMPORTS:
+                    return True
+        elif isinstance(node, ast.ImportFrom) and node.module:
+            if node.module.split(".")[0] in _PLOTTING_IMPORTS:
+                return True
+        elif isinstance(node, ast.Call):
+            func = node.func
+            if isinstance(func, ast.Attribute):
+                if func.attr in _PLOTTING_CALL_ATTRS:
+                    return True
+                if (
+                    isinstance(func.value, ast.Name)
+                    and func.value.id in _PLOT_RECEIVER_NAMES
+                    and func.attr in {"plot", "scatter", "hist", "bar", "contour"}
+                ):
+                    return True
+    return False
 _MATH_SPAN_RE = re.compile(r"\$\$[^$]*\$\$|\$[^$\n]+\$|\\\([^)]*\\\)|\\\[[^\]]*\\\]")
 _SNAKE_CODE_KEY_RE = re.compile(r"\b[A-Za-z][A-Za-z0-9]*_[A-Za-z0-9_]+\b")
 _DOTTED_CODE_KEY_RE = re.compile(r"\b(?:num|phys|cfg|params|sim)\.[A-Za-z_][A-Za-z0-9_]*\b")
@@ -99,6 +149,9 @@ def lint_plotting_script(
         source = abs_path.read_text(encoding="utf-8", errors="ignore")
         tree = ast.parse(source, filename=display_path)
     except (OSError, SyntaxError):
+        return []
+
+    if not _is_plotting_script(tree):
         return []
 
     findings: list[PlotLintFinding] = []

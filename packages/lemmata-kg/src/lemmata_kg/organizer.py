@@ -2788,11 +2788,14 @@ def analyze_knowledge_graph(
 
         file_to_families: dict[str, set[str]] = defaultdict(set)
         dir_to_families: dict[str, set[str]] = defaultdict(set)
+        dir_family_counts: dict[str, int] = defaultdict(int)
         for fam in eligible:
             for fpath in (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files):
                 file_to_families[fpath].add(fam.family_id)
             if fam.directory:
-                dir_to_families[fam.directory.rstrip("/")].add(fam.family_id)
+                dkey = fam.directory.rstrip("/")
+                dir_to_families[dkey].add(fam.family_id)
+                dir_family_counts[dkey] += 1
 
         fam_claims: dict[str, set[str]] = {fam.family_id: set() for fam in eligible}
         for node in nodes:
@@ -2802,12 +2805,18 @@ def analyze_knowledge_graph(
                 checked = resolve_workspace_file(root, art.file)
                 if checked is None:
                     continue
-                for fid in file_to_families.get(checked, ()):
+                direct_fids = file_to_families.get(checked, set())
+                for fid in direct_fids:
                     fam_claims[fid].add(node.id)
-                for dprefix, fids in dir_to_families.items():
-                    if checked == dprefix or checked.startswith(dprefix + "/"):
-                        for fid in fids:
-                            fam_claims[fid].add(node.id)
+                is_dir_art = (root / checked).is_dir()
+                if is_dir_art or not direct_fids:
+                    for dprefix, fids in dir_to_families.items():
+                        if checked == dprefix or (
+                            checked.startswith(dprefix + "/")
+                            and (is_dir_art or dir_family_counts[dprefix] == 1)
+                        ):
+                            for fid in fids:
+                                fam_claims[fid].add(node.id)
 
         for fam in eligible:
             cids = sorted(fam_claims.get(fam.family_id, ()))

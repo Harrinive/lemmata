@@ -795,3 +795,60 @@ def test_track_run_shell_parsing_big_int_sidecar_reconcile_and_process_group(
     assert bt_card is not None and bt_card.status == RunStatus.CANCELLED
 
 
+@pytest.mark.unit
+def test_track_run_cancelled_extracts_observables_and_triggers_curate(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import signal
+    import threading
+    from contextlib import suppress
+
+    script = tmp_path / "emit_then_sleep.py"
+    script.write_text(
+        "import time\n"
+        "print('METRICS_JSON: {\"checkpoint_val\": 42.5}', flush=True)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    triggered: list[Path] = []
+    monkeypatch.setattr(
+        track_run_mod,
+        "_maybe_trigger_milestone_curation",
+        lambda ws: triggered.append(ws) or True,
+    )
+    proc_box: dict[str, Any] = {}
+    orig_popen = subprocess.Popen
+
+    def _capture_popen(*args: Any, **kwargs: Any) -> subprocess.Popen[Any]:
+        p = orig_popen(*args, **kwargs)
+        proc_box["pid"] = p.pid
+
+        def _stopper() -> None:
+            import os
+            import time
+
+            time.sleep(0.5)
+            with suppress(ProcessLookupError):
+                os.kill(p.pid, signal.SIGTERM)
+
+        threading.Thread(target=_stopper, daemon=True).start()
+        return p
+
+    monkeypatch.setattr(track_run_mod.subprocess, "Popen", _capture_popen)
+
+    rc = track_run_mod.run_tracked(
+        "run-cancel-obs",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Cancelled Checkpoint",
+        trigger_curate=True,
+    )
+    assert rc in (-signal.SIGTERM, 128 + signal.SIGTERM)
+    card = LemmataRunStore(tmp_path).get_run("run-cancel-obs")
+    assert card is not None
+    assert card.status == RunStatus.CANCELLED
+    assert card.observables.get("checkpoint_val") == pytest.approx(42.5)
+    assert triggered == [tmp_path.resolve()]
+
+

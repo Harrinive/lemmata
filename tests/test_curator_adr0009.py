@@ -850,3 +850,124 @@ def test_iteration3_review_hardening_regressions(tmp_path: Path) -> None:
     (tmp_path / "notes" / "link.md").symlink_to(tmp_path / "lemmata" / "notes" / "s1.md")
     (tmp_path / "notes" / "real_stray.md").write_text("# Real stray\n", encoding="utf-8")
     assert detect_split_brain_notes(tmp_path) == ["notes/real_stray.md"]
+
+
+@pytest.mark.unit
+def test_iteration4_watermarks_worker_log_regime_merge_and_run_backfill(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from lemmata_core import RunCard, RunStatus
+    from lemmata_kg.curate_trigger import run_debounced_curation_worker
+    from lemmata_kg.curator import _merge_regime_canonical
+    from lemmata_runs import LemmataRunStore
+
+    # 1. Regime canonicalization reuses existing key spelling on case/separator match
+    merged_reg = _merge_regime_canonical(
+        {"Mode Count": 30, "domain_length": 2.0},
+        {"mode_count": 32, "Domain Length": 2.5, "degree": 2},
+    )
+    assert merged_reg == {"Mode Count": 32, "domain_length": 2.5, "degree": 2}
+
+    # 2. Updating a claim that triggers propagate_staleness + adding edges keeps ALL watermarks synced
+    ws = tmp_path / "ws_wm"
+    scripts = ws / "scripts"
+    scripts.mkdir(parents=True)
+    (scripts / "bench.py").write_text("x = 1\n", encoding="utf-8")
+    store = LemmataRunStore(ws)
+    store.log_run(
+        RunCard(
+            run_id="run-bench1",
+            name="bench1",
+            status=RunStatus.SUCCESS,
+            source_files=["scripts/bench.py"],
+            observables={"alpha": 1.23},
+        )
+    )
+    write_lab_note(ws, slug="n1", title="Setup", body="Initial benchmark α = 1.23.")
+    delta_pass1 = {
+        "new_claims": [
+            {
+                "id": "BASE-01",
+                "kind": "numeric",
+                "title": "Benchmark gives alpha 1.23",
+                "summary": "Initial benchmark.",
+                "statement": "Benchmark run yielded alpha = 1.23.",
+                "artifacts": [{"file": "scripts/bench.py"}],
+            },
+            {
+                "id": "DEP-01",
+                "kind": "numeric",
+                "title": "Downstream estimate uses BASE-01",
+                "summary": "Dependent run.",
+                "statement": "Dependent result based on BASE-01.",
+                "artifacts": [{"file": "lemmata/notes/n1.md"}],
+            },
+        ],
+        "new_edges": [{"source": "DEP-01", "target": "BASE-01", "kind": "depends_on"}],
+    }
+    cur = BackgroundKnowledgeCurator(
+        ws, config=CuratorConfig(backend="acpira"), acpira_generate=lambda *_: json.dumps(delta_pass1)
+    )
+    rep1 = cur.curate()
+    assert set(rep1.created_claims) == {"BASE-01", "DEP-01"}
+    # Deterministic run_id backfill on numeric claim matching source_files
+    eng = KnowledgeGraphEngine(ws)
+    base_node = eng.get_node("BASE-01")
+    assert base_node is not None and any(a.run_id == "run-bench1" for a in base_node.artifacts)
+
+    # Pass 2 updates BASE-01 (triggering propagate_staleness on DEP-01) AND creates NEW-01 + edges
+    write_lab_note(ws, slug="n2", title="Update", body="Updated benchmark α = 1.25 and new check.")
+    delta_pass2 = {
+        "new_claims": [
+            {
+                "id": "NEW-01",
+                "kind": "analytic",
+                "title": "Exact symmetry holds identically",
+                "summary": "Parity conserved.",
+                "statement": "Exact symmetry holds for all orders.",
+                "artifacts": [{"file": "lemmata/notes/n2.md"}],
+            }
+        ],
+        "update_claims": [
+            {
+                "id": "BASE-01",
+                "kind": "numeric",
+                "title": "Benchmark gives alpha 1.25",
+                "summary": "Updated benchmark.",
+                "statement": "Updated benchmark yielded alpha = 1.25.",
+                "artifacts": [{"file": "lemmata/notes/n2.md"}],
+            }
+        ],
+        "new_edges": [
+            {"source": "DEP-01", "target": "NEW-01", "kind": "depends_on"},
+            {"source": "NEW-01", "target": "BASE-01", "kind": "supports"},
+        ],
+    }
+    cur2 = BackgroundKnowledgeCurator(
+        ws, config=CuratorConfig(backend="acpira"), acpira_generate=lambda *_: json.dumps(delta_pass2)
+    )
+    rep2 = cur2.curate()
+    assert rep2.created_claims == ["NEW-01"]
+    assert "BASE-01" in rep2.updated_claims
+    wm = cur2.load_state().curator_last_semantic_sha256
+    for cid in ("BASE-01", "DEP-01", "NEW-01"):
+        live = eng.get_node(cid)
+        assert live is not None
+        assert wm.get(cid) == live.semantic_sha256()
+
+    # 3. Debounced worker writes status fields to curator_debounce.json
+    (ws / "lemmata" / "config.yaml").write_text(
+        "curator:\n  backend: acpira\n  trigger_on_milestones: true\n", encoding="utf-8"
+    )
+    run_debounced_curation_worker(
+        ws,
+        force=False,
+        curator_factory=lambda r: BackgroundKnowledgeCurator(
+            r, config=CuratorConfig(backend="acpira"), acpira_generate=lambda *_: json.dumps({"skip_reason": "noop"})
+        ),
+    )
+    deb = json.loads((ws / ".lemmata" / "curator_debounce.json").read_text(encoding="utf-8"))
+    assert deb["last_worker_status"] == "skipped"
+    assert deb["last_worker_skip_reason"] == "no_substantive_evidence"
+    assert deb["last_worker_error"] == ""

@@ -31,6 +31,7 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
 _WORKER_LOCK_REL = f"{LOCAL_STATE_DIR}/curator_worker.lock"
+_WORKER_LOG_REL = f"{LOCAL_STATE_DIR}/curator_worker.log"
 _DEBOUNCE_REL = f"{LOCAL_STATE_DIR}/curator_debounce.json"
 _DISABLE_ENV = "LEMMATA_DISABLE_AUTO_CURATE"
 
@@ -67,13 +68,35 @@ def _is_worker_lock_held(root: Path) -> bool:
 
 
 def _write_debounce_deadline(root: Path, *, due_epoch: float, reason: str) -> None:
-    payload = {
-        "schema_version": 1,
-        "due_epoch": round(float(due_epoch), 3),
-        "reason": reason,
-        "updated_at": _utc_now_iso(),
-    }
-    _atomic_write_text(_debounce_path(root), json.dumps(payload, indent=2) + "\n")
+    path = _debounce_path(root)
+    existing: dict[str, Any] = {}
+    if path.is_file():
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                existing = dict(raw)
+    existing.update(
+        {
+            "schema_version": 1,
+            "due_epoch": round(float(due_epoch), 3),
+            "reason": reason,
+            "updated_at": _utc_now_iso(),
+        }
+    )
+    _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
+
+
+def _update_debounce_status(root: Path, **fields: Any) -> None:
+    path = _debounce_path(root)
+    existing: dict[str, Any] = {"schema_version": 1}
+    if path.is_file():
+        with contextlib.suppress(OSError, json.JSONDecodeError):
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(raw, dict):
+                existing = dict(raw)
+    existing.update(fields)
+    with contextlib.suppress(OSError):
+        _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
 
 
 def _read_debounce_due_epoch(root: Path) -> float | None:
@@ -91,15 +114,34 @@ def _read_debounce_due_epoch(root: Path) -> float | None:
 
 
 def _default_spawn_detached(cmd: list[str], cwd: Path) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
-    )
+    log_path = cwd / _WORKER_LOG_REL
+    log_fh = None
+    try:
+        log_path.parent.mkdir(parents=True, exist_ok=True)
+        log_fh = log_path.open("ab")
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=log_fh,
+            stderr=log_fh,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError:
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    finally:
+        if log_fh is not None:
+            with contextlib.suppress(OSError):
+                log_fh.close()
 
 
 def trigger_async_curation(
@@ -218,7 +260,33 @@ def run_debounced_curation_worker(
             else:
                 curator = BackgroundKnowledgeCurator(root, config=eff_cfg)
 
-        report = curator.curate(force=force)
+        try:
+            report = curator.curate(force=force)
+        except Exception as exc:
+            _update_debounce_status(
+                root,
+                last_worker_status="error",
+                last_worker_finished_at=_utc_now_iso(),
+                last_worker_error=f"{type(exc).__name__}: {str(exc)[:400]}",
+            )
+            emit_trace(
+                "curator",
+                "curator.cli_pass",
+                "error",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+                workspace=str(root),
+                detail={"error": f"{type(exc).__name__}: {str(exc)[:300]}"},
+            )
+            raise
+        _update_debounce_status(
+            root,
+            last_worker_status="skipped" if report.skipped else "ok",
+            last_worker_finished_at=_utc_now_iso(),
+            last_worker_created_claims=len(report.created_claims),
+            last_worker_updated_claims=len(report.updated_claims),
+            last_worker_skip_reason=report.skip_reason,
+            last_worker_error="",
+        )
         emit_trace(
             "curator",
             "curator.cli_pass",

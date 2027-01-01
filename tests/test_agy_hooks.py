@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from lemmata_cli.client_config import register_mcp_client
@@ -509,3 +510,64 @@ def test_agy_hooks_idle_pause_legacy_state_and_stream_json_dedup(
     # Top-level response fallback when result dict omits response
     top_resp = json.dumps({"event": "result", "result": {"status": "SUCCESS"}, "response": "Top-level."})
     assert parse_agent_stream_json(top_resp)[0] == "Top-level."
+
+
+@pytest.mark.unit
+def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl
+
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+
+    # 1. Late checkpoint fires once at elapsed >= 1800s when has_notes=True
+    proj = tmp_path / "ws_late"
+    init_physics_project(proj)
+    (proj / "lemmata" / "notes" / "stage1.md").write_text("# Stage 1\n", encoding="utf-8")
+    art = tmp_path / "art_late"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 2805.0)
+    nudge = mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 2}
+    )
+    assert "injectSteps" in nudge
+    assert "Checkpoint reminder:" in nudge["injectSteps"][0]["systemMessage"]["systemMessage"]
+    # Second call does not re-fire
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 3}
+    ) == {}
+
+    # 2. Non-blocking _state_lock fails open when another process holds the lock
+    state_path = tmp_path / "lock_dir" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    lock_file = state_path.parent / f".{state_path.name}.lock"
+    with lock_file.open("a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            t0 = mod.time.monotonic()
+            with mod._state_lock(state_path, max_wait_s=0.08):
+                elapsed = mod.time.monotonic() - t0
+            assert elapsed < 0.5
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    # 3. _spawn_async_curate directs output to .lemmata/curator_worker.log (not DEVNULL)
+    seen_streams: dict[str, Any] = {}
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+        seen_streams["stdout"] = kwargs.get("stdout")
+        seen_streams["stderr"] = kwargs.get("stderr")
+        return None
+
+    monkeypatch.setattr(mod, "_resolve_lemmata_cli", lambda: "/fake/lemmata")
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    assert mod._spawn_async_curate(proj) is True
+    assert (proj / ".lemmata" / "curator_worker.log").exists()
+    assert seen_streams["stdout"] is not mod.subprocess.DEVNULL
+    assert seen_streams["stderr"] is seen_streams["stdout"]

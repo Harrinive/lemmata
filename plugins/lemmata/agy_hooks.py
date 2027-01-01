@@ -138,20 +138,32 @@ def _spawn_async_curate(ws: Path) -> bool:
         return False
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(ws)
+    log_path = ws / ".lemmata" / "curator_worker.log"
+    log_fh = None
     try:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            log_fh = log_path.open("ab")
+            out_target: Any = log_fh
+        except OSError:
+            out_target = subprocess.DEVNULL
         subprocess.Popen(
             [cli_exe, "curate", "--async", "-w", str(ws)],
             cwd=str(ws),
             env=env,
             stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            stdout=out_target,
+            stderr=out_target,
             start_new_session=True,
             close_fds=True,
         )
         return True
     except OSError:
         return False
+    finally:
+        if log_fh is not None:
+            with contextlib.suppress(OSError):
+                log_fh.close()
 
 
 def _state_file_path(ws: Path, payload: dict[str, Any], conv_id: str) -> Path:
@@ -169,6 +181,7 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
             "count": 0,
             "last_invocation_num": 0,
             "first_seen_epoch": now,
+            "late_checkpoint_fired": False,
         }
     if isinstance(entry, dict):
         raw_fired = entry.get("fired")
@@ -199,12 +212,14 @@ def _parse_conv_state(entry: Any, *, now: float) -> dict[str, Any]:
             "count": count,
             "last_invocation_num": last_inv,
             "first_seen_epoch": first_seen,
+            "late_checkpoint_fired": bool(entry.get("late_checkpoint_fired", False)),
         }
     return {
         "fired": [],
         "count": 0,
         "last_invocation_num": 0,
         "first_seen_epoch": now,
+        "late_checkpoint_fired": False,
     }
 
 
@@ -236,6 +251,7 @@ def _save_conv_state(path: Path, conv_id: str, state: dict[str, Any]) -> None:
             "count": int(state.get("count", 0)),
             "last_invocation_num": int(state.get("last_invocation_num", 0)),
             "first_seen_epoch": float(state.get("first_seen_epoch", time.time())),
+            "late_checkpoint_fired": bool(state.get("late_checkpoint_fired", False)),
         }
         fd, tmp_name = tempfile.mkstemp(dir=str(path.parent), prefix=".agy_hook_", suffix=".tmp")
         try:
@@ -265,14 +281,26 @@ def handle_post_tool(payload: dict[str, Any]) -> dict[str, Any]:
 
 
 @contextlib.contextmanager
-def _state_lock(path: Path) -> Iterator[None]:
+def _state_lock(path: Path, *, max_wait_s: float = 0.5) -> Iterator[None]:
     lock_path = path.parent / f".{path.name}.lock"
     fh = None
+    acquired = False
     try:
         lock_path.parent.mkdir(parents=True, exist_ok=True)
         fh = lock_path.open("a+", encoding="utf-8")
         if _fcntl is not None:
-            _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX)
+            deadline = time.monotonic() + max_wait_s
+            while True:
+                try:
+                    _fcntl.flock(fh.fileno(), _fcntl.LOCK_EX | _fcntl.LOCK_NB)
+                    acquired = True
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        break
+                    time.sleep(0.02)
+        else:
+            acquired = True
     except OSError:
         if fh is not None:
             with contextlib.suppress(OSError):
@@ -283,7 +311,7 @@ def _state_lock(path: Path) -> Iterator[None]:
     finally:
         if fh is not None:
             with contextlib.suppress(OSError):
-                if _fcntl is not None:
+                if acquired and _fcntl is not None:
                     _fcntl.flock(fh.fileno(), _fcntl.LOCK_UN)
                 fh.close()
 
@@ -338,6 +366,7 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     has_root_backtracks = _has_nonempty_regular_file(ws / "BACKTRACKS.md")
 
     bucket: int | None = None
+    emit_late_checkpoint = False
     with _state_lock(state_path):
         conv_state = _load_conv_state(state_path, conv_id, now=now)
 
@@ -366,16 +395,33 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
             bucket = MILESTONE_BUCKETS[1]
         elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
             bucket = MILESTONE_BUCKETS[0]
+        elif (
+            wall_eligible
+            and has_notes
+            and elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]
+            and not bool(conv_state.get("late_checkpoint_fired", False))
+        ):
+            emit_late_checkpoint = True
+            conv_state["late_checkpoint_fired"] = True
 
-        if bucket is None:
+        if bucket is None and not emit_late_checkpoint:
             _save_conv_state(state_path, conv_id, conv_state)
             return {}
 
-        for b in MILESTONE_BUCKETS:
-            if b <= bucket:
-                fired.add(b)
-        conv_state["fired"] = sorted(fired)
+        if bucket is not None:
+            for b in MILESTONE_BUCKETS:
+                if b <= bucket:
+                    fired.add(b)
+            conv_state["fired"] = sorted(fired)
         _save_conv_state(state_path, conv_id, conv_state)
+
+    if emit_late_checkpoint:
+        late_msg = (
+            "Checkpoint reminder: bound remaining long sweeps with explicit time caps, "
+            "update `lemmata/notes/` and `lemmata/BACKTRACKS.md` with new verified results or dead ends, "
+            "and save a quick diagnostic figure if plots help summarize your findings."
+        )
+        return {"injectSteps": [{"systemMessage": {"systemMessage": late_msg}}]}
 
     extras: list[str] = []
     if has_root_progress:
