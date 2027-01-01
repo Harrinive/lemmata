@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 
-import { groupActiveWorkByClaim } from '../webview/src/activeWork';
+import { groupActiveWorkByClaim, listUnlinkedActiveCompute } from '../webview/src/activeWork';
 import type { WorkActivityItem } from '../webview/src/types';
 
 function makeWork(overrides: Partial<WorkActivityItem>): WorkActivityItem {
@@ -165,5 +165,20 @@ describe('groupActiveWorkByClaim', () => {
       ['sess-wait', 'run:dup'],
     );
     assert.equal(grouped.size, 1);
+  });
+});
+
+describe('listUnlinkedActiveCompute', () => {
+  it('returns only active compute items with no attached claim_ids', () => {
+    const unlinkedRun = makeWork({ id: 'run:free', kind: 'compute', state: 'running', claim_ids: [] });
+    const linkedRun = makeWork({ id: 'run:linked', kind: 'compute', state: 'running', claim_ids: ['C-01'] });
+    const doneRun = makeWork({ id: 'run:done', kind: 'compute', state: 'done', claim_ids: [] });
+    const unlinkedChat = makeWork({ id: 'sess:free', kind: 'agent', state: 'running', claim_ids: [] });
+
+    const out = listUnlinkedActiveCompute([unlinkedRun, linkedRun, doneRun, unlinkedChat]);
+    assert.deepEqual(
+      out.map((w) => w.id),
+      ['run:free'],
+    );
   });
 });

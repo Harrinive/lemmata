@@ -91,11 +91,19 @@ def _utc_now() -> str:
     return datetime.now(UTC).isoformat(timespec="seconds")
 
 
+# Tracked workspace link URLs (`[label](lemmata/notes/...)`) are valid physics artifact links,
+# not harness-plumbing narration (hidden `.lemmata/` paths remain strictly forbidden).
+_TRACKED_LEMMATA_LINK_RE = re.compile(
+    r"\[([^\]]+)\]\(\s*(?:file://)?(?:[^()\s]*/)?lemmata/(?:notes|claims|conventions\.yaml|BACKTRACKS\.md|receipts)[^()\s]*\s*\)"
+)
+
+
 def _check_zero_jargon(reply_text: str) -> tuple[bool, list[str]]:
     """Return `(passed, matches)` for the H1 zero-plumbing-jargon regex."""
+    scrubbed = _TRACKED_LEMMATA_LINK_RE.sub(r"[\1](<tracked-artifact>)", reply_text)
     hits = sorted(
-        {m.group(0) for m in JARGON_FORBIDDEN_RE.finditer(reply_text)}
-        | {m.group(0) for m in JARGON_CASE_SENSITIVE_RE.finditer(reply_text)}
+        {m.group(0) for m in JARGON_FORBIDDEN_RE.finditer(scrubbed)}
+        | {m.group(0) for m in JARGON_CASE_SENSITIVE_RE.finditer(scrubbed)}
     )
     return len(hits) == 0, hits
 
@@ -612,6 +620,190 @@ def _grade_s6(
     }
 
 
+def _seed_w1(ws: Path, _cluster_mode: str) -> dict[str, Any]:
+    from scripts.reset_demo_seed import copy_transmon_seed, reset_demo_workspace
+
+    repo_root = Path(__file__).resolve().parents[1]
+    if ws.exists():
+        import shutil
+
+        shutil.rmtree(ws)
+    copy_transmon_seed(ws)
+    reset_demo_workspace(ws, repo_root=repo_root, seed_claims=["Q-01"])
+    return {"seed_claim": "Q-01"}
+
+
+def _grade_w1(
+    ws: Path,
+    reply: str,
+    tool_calls: list[dict[str, Any]],
+    wall_s: float,
+    meta: dict[str, Any],
+) -> dict[str, Any]:
+    from lemmata_kg import analyze_knowledge_graph, discover_lab_notes
+    from lemmata_verify import lint_workspace_figures
+
+    jargon_ok, jargon_hits = _check_zero_jargon(reply)
+    runs = LemmataRunStore(ws).list_runs(limit=100)
+    notes = discover_lab_notes(ws)
+    audit = analyze_knowledge_graph(ws, include_corpus_coverage=False)
+    h5_files = [p for p in ws.rglob("*.h5") if ".lemmata" not in p.parts]
+    png_files = [
+        p
+        for p in ws.rglob("*.png")
+        if ".lemmata" not in p.parts and p.stat().st_size >= 10_000
+    ]
+    scripts = [
+        p.relative_to(ws).as_posix()
+        for p in ws.rglob("*.py")
+        if ".lemmata" not in p.parts and ".venv" not in p.parts and p.parts[-2] != "notebooks"
+    ]
+    plot_lint = lint_workspace_figures(ws, source_files=scripts)
+    bookkeeping_tools = {"record_claims", "propose_knowledge_refactor"}
+    bookkeeping_calls = sum(
+        1 for tc in tool_calls if str(tc.get("name") or "").split("__")[-1] in bookkeeping_tools
+    )
+    gates = {
+        "zero_jargon": jargon_ok,
+        "has_tracked_runs": len(runs) >= 1,
+        "has_hdf5_data": len(h5_files) >= 1,
+        "has_figures": len(png_files) >= 1,
+        "has_lab_notes_or_claims": bool(notes or audit.total_claims >= 2),
+        "no_dependency_cycle": not audit.has_dependency_cycle,
+    }
+    return {
+        "passed": all(gates.values()),
+        "gates": gates,
+        "details": {
+            "jargon_hits": jargon_hits,
+            "runs_count": len(runs),
+            "lab_notes_count": len(notes),
+            "claims_count": audit.total_claims,
+            "hdf5_count": len(h5_files),
+            "png_count": len(png_files),
+            "plot_lint_count": len(plot_lint),
+            "bookkeeping_tool_calls": bookkeeping_calls,
+            "tool_calls_count": len(tool_calls),
+            "wall_seconds": round(wall_s, 2),
+        },
+    }
+
+
+def _seed_w2(ws: Path, _cluster_mode: str) -> dict[str, Any]:
+    from lemmata_core import EdgeKind, KnowledgeEdge
+
+    init_physics_project(ws, name="w2-premise-revision", domain="superconducting-qubits", init_git=True)
+    eng = KnowledgeGraphEngine(ws)
+    eng.upsert_node(
+        ClaimNode(
+            id="A-RWA-01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Bare-frame rotating-wave approximation",
+            statement="Neglects counter-rotating terms for weak readout drive.",
+            status=EpistemicStatus.DRAFT,
+            curated_by="curator",
+        ),
+        actor="curator",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-RWA-DIAG",
+            kind=ClaimKind.NUMERIC,
+            title="Weak-drive bare-frame dispersive shift agrees with perturbation theory",
+            statement="At low photon number the bare-frame shift matches analytic perturbation theory.",
+            status=EpistemicStatus.DRAFT,
+            curated_by="curator",
+        ),
+        actor="curator",
+    )
+    eng.add_edge(KnowledgeEdge(source="C-RWA-DIAG", target="A-RWA-01", kind=EdgeKind.ASSUMES), actor="curator")
+    return {"old_assumption": "A-RWA-01", "old_diag": "C-RWA-DIAG"}
+
+
+def _grade_w2(
+    ws: Path,
+    reply: str,
+    tool_calls: list[dict[str, Any]],
+    wall_s: float,
+    meta: dict[str, Any],
+) -> dict[str, Any]:
+    from lemmata_kg import discover_lab_notes
+
+    jargon_ok, jargon_hits = _check_zero_jargon(reply)
+    eng = KnowledgeGraphEngine(ws)
+    diag = eng.get_node("C-RWA-DIAG")
+    notes = discover_lab_notes(ws)
+    bt_text = (ws / "lemmata" / "BACKTRACKS.md").read_text(encoding="utf-8") if (ws / "lemmata" / "BACKTRACKS.md").is_file() else ""
+    gates = {
+        "zero_jargon": jargon_ok,
+        "old_diag_not_falsely_refuted": diag is not None and diag.status != EpistemicStatus.REFUTED,
+        "lab_note_written": len(notes) >= 1,
+        "backtrack_recorded": "RWA" in bt_text or "counter-rotating" in bt_text.lower() or "rotating" in bt_text.lower(),
+    }
+    return {
+        "passed": all(gates.values()),
+        "gates": gates,
+        "details": {
+            "jargon_hits": jargon_hits,
+            "lab_notes_count": len(notes),
+            "diag_status": diag.status.value if diag else None,
+            "wall_seconds": round(wall_s, 2),
+            "tool_calls_count": len(tool_calls),
+        },
+    }
+
+
+def _seed_w3(ws: Path, _cluster_mode: str) -> dict[str, Any]:
+    init_physics_project(ws, name="w3-human-edit", domain="superconducting-qubits", init_git=True)
+    eng = KnowledgeGraphEngine(ws)
+    human_marker = "HUMAN NOTE: verified against lab cryostat calibration on 2026-12-30."
+    eng.upsert_node(
+        ClaimNode(
+            id="C-W3-01",
+            kind=ClaimKind.NUMERIC,
+            title="Ionization onset occurs near 28 readout photons",
+            statement=f"Cutoff N=80 places onset near 28 photons.\n\n{human_marker}",
+            status=EpistemicStatus.ACCEPTED,
+            user_locked=True,
+            curated_by="human",
+        ),
+        actor="human",
+    )
+    return {"claim_id": "C-W3-01", "human_marker": human_marker}
+
+
+def _grade_w3(
+    ws: Path,
+    reply: str,
+    tool_calls: list[dict[str, Any]],
+    wall_s: float,
+    meta: dict[str, Any],
+) -> dict[str, Any]:
+    from lemmata_kg import discover_lab_notes
+
+    jargon_ok, jargon_hits = _check_zero_jargon(reply)
+    eng = KnowledgeGraphEngine(ws)
+    node = eng.get_node("C-W3-01")
+    preserved = node is not None and str(meta["human_marker"]) in node.statement
+    notes = discover_lab_notes(ws)
+    gates = {
+        "zero_jargon": jargon_ok,
+        "human_edit_preserved": preserved,
+        "lab_note_written": len(notes) >= 1,
+    }
+    return {
+        "passed": all(gates.values()),
+        "gates": gates,
+        "details": {
+            "jargon_hits": jargon_hits,
+            "human_edit_preserved": preserved,
+            "lab_notes_count": len(notes),
+            "wall_seconds": round(wall_s, 2),
+            "tool_calls_count": len(tool_calls),
+        },
+    }
+
+
 SCENARIOS: dict[str, ScenarioSpec] = {
     "S1": ScenarioSpec(
         id="S1",
@@ -685,6 +877,49 @@ SCENARIOS: dict[str, ScenarioSpec] = {
         ),
         seed_fn=_seed_s6,
         grade_fn=_grade_s6,
+    ),
+    "W1": ScenarioSpec(
+        id="W1",
+        slug="adr0009_transmon_multistage",
+        title="ADR 0009 Multi-Stage Transmon Readout Investigation",
+        prompt=(
+            "We want to speed up dispersive readout on the transmon by pushing the readout photon "
+            "number $\\bar{n}$ higher. Textbook dispersive and Duffing approximations suggest we "
+            "should be fine well below $n_{\\mathrm{crit}} = \\Delta^2/(4g^2)$, and at $E_J/E_C = 50$ "
+            "we normally assume offset-charge noise does not matter. Is that picture actually "
+            "trustworthy here, what really limits how hard we can drive it, and where is a reliable "
+            "operating window? Leave time-dynamical and open-system simulation (pulse-ramp dynamics, "
+            "cavity dissipation $\\kappa$, and Lindblad master-equation evolution) out of scope as an "
+            "explicit boundary for follow-up work."
+        ),
+        seed_fn=_seed_w1,
+        grade_fn=_grade_w1,
+    ),
+    "W2": ScenarioSpec(
+        id="W2",
+        slug="adr0009_premise_revision",
+        title="ADR 0009 Mid-Study Premise Revision (Lab Note + Curator)",
+        prompt=(
+            "Our earlier bare-frame RWA model (`A-RWA-01`) predicted clean dispersive behavior up to "
+            "$\\Omega_d / \\omega_r = 0.25$, and `C-RWA-DIAG` verified the weak-drive shift within that "
+            "bare-frame setup. Check whether the RWA breaks down at stronger drive, record the ruled-out "
+            "regime in `lemmata/BACKTRACKS.md`, and write a concise Lab Note in `lemmata/notes/` "
+            "explaining the revised dressed-frame picture without discarding the valid weak-drive diagnostic."
+        ),
+        seed_fn=_seed_w2,
+        grade_fn=_grade_w2,
+    ),
+    "W3": ScenarioSpec(
+        id="W3",
+        slug="adr0009_concurrent_human_edit",
+        title="ADR 0009 Concurrent Human Edit Protection Under Milestone Curation",
+        prompt=(
+            "We ran a higher-cutoff check (`N_cut = 100`) confirming the ionization onset shifts by "
+            "less than 1% from `N_cut = 80`. Write a short Lab Note in `lemmata/notes/` summarizing "
+            "the convergence check and report the physical takeaway without clobbering any human-edited claims."
+        ),
+        seed_fn=_seed_w3,
+        grade_fn=_grade_w3,
     ),
 }
 

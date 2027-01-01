@@ -31,6 +31,12 @@ from lemmata_verify.literature import (
     normalize_doi,
     parse_literature_source,
 )
+from lemmata_verify.plot_lint import (
+    PlotLintCode,
+    PlotLintFinding,
+    lint_plotting_script,
+    lint_workspace_figures,
+)
 
 __version__ = "0.8.1"
 
@@ -40,6 +46,8 @@ __all__ = [
     "LiteratureSource",
     "PhysicsVerificationGate",
     "PitfallFinding",
+    "PlotLintCode",
+    "PlotLintFinding",
     "ZoteroArxivAdapter",
     "__version__",
     "audit_citations_in_text",
@@ -55,6 +63,8 @@ __all__ = [
     "check_unitarity",
     "deduplicate_citations",
     "format_backtrack_warnings",
+    "lint_plotting_script",
+    "lint_workspace_figures",
     "load_receipt",
     "match_branches",
     "normalize_arxiv_id",

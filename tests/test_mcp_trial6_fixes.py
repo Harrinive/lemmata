@@ -252,18 +252,18 @@ def test_log_study_run_scopes_figure_used_datasets_cleanly(tmp_path: Path) -> No
 
 
 @pytest.mark.unit
-def test_prompts_remain_domain_general_and_include_trial6_overhead_guidance() -> None:
+def test_prompts_remain_domain_general_and_follow_adr0009_role_scoping() -> None:
     ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(encoding="utf-8")
     skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(encoding="utf-8")
-    combined = f"{ctx}\n{skill}"
+    corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(encoding="utf-8")
+    figure = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "figure-polish.md").read_text(encoding="utf-8")
+    combined = f"{ctx}\n{skill}\n{corpus}\n{figure}"
 
-    # Overhead & workflow guidance added for Trial 6 -> Trial 7
-    assert "pyproject.toml" in ctx
-    assert "manuscript/writing-style skills" in ctx
-    assert "identical across retries" in ctx
-    assert "<= 74" in ctx
-    assert "headline/core claims" in ctx
-    assert "identical across retries" in skill
+    # Role-scoped workflow pointers (ADR 0009)
+    assert "lemmata/notes/" in ctx
+    assert "lemmata track" in ctx
+    assert "corpus.md" in skill and "figure-polish.md" in skill
+    assert "consistent across retries" in skill
 
     # Strictly domain-general & zero hardcoded local paths
     forbidden_domain = ("transmon", "fluxonium", "qubit", "josephson", "floquet")

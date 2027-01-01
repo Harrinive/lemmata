@@ -102,6 +102,8 @@ def build_agent_command(
         argv.extend(
             [
                 "-c",
+                'approval_policy="never"',
+                "-c",
                 f"model_reasoning_effort={json.dumps(reasoning_effort)}",
                 "--skip-git-repo-check",
                 "--json",
@@ -110,9 +112,7 @@ def build_agent_command(
             ]
         )
         if allow_unsafe_bypass:
-            argv.extend(
-                ["-c", 'approval_policy="never"', "--dangerously-bypass-approvals-and-sandbox"]
-            )
+            argv.append("--dangerously-bypass-approvals-and-sandbox")
         else:
             argv.extend(["--sandbox", sandbox])
         if with_mcp and mcp_server_spec is not None:
@@ -138,7 +138,7 @@ def build_structured_json_command(
     schema_json: str | None = None,
     schema_path: Path | None = None,
     model: str | None = None,
-    effort: str = "low",
+    effort: str = "medium",
 ) -> list[str]:
     """Build a tool-disabled structured JSON extraction CLI invocation."""
     if backend == "claude":
@@ -148,7 +148,7 @@ def build_structured_json_command(
             "claude",
             "-p",
             "--model",
-            model or "haiku",
+            model or "sonnet",
             "--effort",
             effort,
             "--tools",
@@ -172,7 +172,11 @@ def build_structured_json_command(
             "--output-schema",
             str(schema_path),
             "--json",
+            "-c",
+            'approval_policy="never"',
         ]
+        if effort:
+            argv.extend(["-c", f"model_reasoning_effort={json.dumps(effort)}"])
         if model:
             argv.extend(["-m", model])
         argv.append("-")

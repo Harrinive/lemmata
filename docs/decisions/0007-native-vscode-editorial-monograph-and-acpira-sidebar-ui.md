@@ -1,6 +1,6 @@
 # 0007: Host-Native UI Design System (VS Code Editorial Monograph & Pure Acpira Sans Sidebar)
 
-- **Status:** Accepted
+- **Status:** Accepted (top-bar filter label canonicalized from `Working` to `Draft` in v0.6.0)
 - **Date:** `2026-12-28`
 
 ## Context

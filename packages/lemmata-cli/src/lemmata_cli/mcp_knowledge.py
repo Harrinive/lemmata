@@ -15,6 +15,7 @@ from lemmata_core import (
     CONVENTIONS_REL,
     LOCAL_RECEIPTS_REL,
     LOCAL_STATE_DIR,
+    NOTES_REL,
     TRACKED_RECEIPTS_REL,
     ArtifactRef,
     ClaimKind,
@@ -190,6 +191,11 @@ def _infer_artifact_role(data: Mapping[str, Any]) -> str | None:
             return "verification_receipt"
         p = Path(rel)
         suffix = p.suffix.lower()
+        if (
+            rel.startswith(f"{NOTES_REL}/")
+            and suffix == ".md"
+        ):
+            return "lab_note"
         if suffix in _FIGURE_ROLE_EXTS:
             return "figure"
         if suffix in _DATA_ROLE_EXTS:
@@ -1338,7 +1344,7 @@ def register_knowledge_tools(mcp: Any, default_root: Path) -> None:
         edges: list[EdgeInput] | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Record stage-by-stage (1 slide/claim; share run_id/receipt; split multi-step/parallel question: capstone/supersedes) or crosscheck. new --supersedes--> old; slide summary=takeaway, caption labels; omit plot filenames, don't recite plotted numbers."""
+        """Record or update draft claims, edges (`new --supersedes--> old`, `remove=True`), Lab Note/artifact links, or crosschecks."""
         try:
             if not isinstance(claims, list) or not claims:
                 raise ValueError("claims must be a non-empty list of claim dicts.")

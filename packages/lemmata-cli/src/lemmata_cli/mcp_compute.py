@@ -41,7 +41,7 @@ from lemmata_hpc import (
     validate_sbatch_script,
 )
 from lemmata_runs import LemmataRunStore, LocalHdf5Adapter, hash_python_files, inspect_data_file
-from lemmata_verify import PhysicsVerificationGate
+from lemmata_verify import PhysicsVerificationGate, lint_workspace_figures
 from pydantic import BaseModel, ConfigDict, Field
 
 from lemmata_cli.evidence_context import add_evidence_context
@@ -680,7 +680,7 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
         run_id: str | None = None,
         workspace: str | None = None,
     ) -> dict[str, Any]:
-        """Log run; verify={} checks METRICS_JSON; run_id on retries. Dedicated figure(s)/claim in parent study (--plot-only, no mosaics/shared PNGs): 1 quantity/y-axis (stack coupled subplots; no mixed/twin axes) + figure_captions."""
+        """Log or update a study run (`run_id` on retries; `verify={}` checks captured METRICS_JSON) with figures, captions, and data."""
         try:
             root = _resolve_workspace(workspace, default_root)
             store = LemmataRunStore(root)
@@ -1129,8 +1129,15 @@ def register_compute_tools(mcp: Any, default_root: Path, *, cluster_configured: 
                 out["zero_delta_warning"] = zero_delta_warning
             if receipt_drift_warning:
                 out["receipt_drift_warning"] = receipt_drift_warning
+            plot_lint_warnings: list[dict[str, Any]] = []
+            if saved.figures and saved.source_files:
+                lint_hits = lint_workspace_figures(root, source_files=saved.source_files)
+                plot_lint_warnings = [hit.model_dump(mode="json") for hit in lint_hits]
+
             if figure_caption_warning:
                 out["figure_caption_warning"] = figure_caption_warning
+            if plot_lint_warnings:
+                out["plot_lint_warnings"] = plot_lint_warnings
             add_evidence_context(out, root, saved=saved, store=store)
             return out
         except _BOUNDARY_ERRORS as exc:

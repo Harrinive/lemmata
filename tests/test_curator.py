@@ -315,9 +315,9 @@ def test_stage_b_acpira_claude_codex_and_auto_fallback(tmp_path: Path) -> None:
     assert r_claude.created_claims == ["C_CONVERGENCE"]
     assert captured_claude_cmd[:2] == ["claude", "-p"]
     assert "--model" in captured_claude_cmd
-    assert captured_claude_cmd[captured_claude_cmd.index("--model") + 1] == "haiku"
+    assert captured_claude_cmd[captured_claude_cmd.index("--model") + 1] == "sonnet"
     assert "--effort" in captured_claude_cmd
-    assert captured_claude_cmd[captured_claude_cmd.index("--effort") + 1] == "low"
+    assert captured_claude_cmd[captured_claude_cmd.index("--effort") + 1] == "medium"
     assert "--tools" in captured_claude_cmd
     assert captured_claude_cmd[captured_claude_cmd.index("--tools") + 1] == ""
     assert "--bare" in captured_claude_cmd

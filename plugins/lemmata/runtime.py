@@ -197,6 +197,8 @@ def _remember_activity_workspace(workspace: Path | str) -> Path | None:
             if len(_tracked_activity_workspaces) >= _TRACKED_WORKSPACES_MAX:
                 _tracked_activity_workspaces.pop()
             _tracked_activity_workspaces.add(resolved)
+    if not os.environ.get("PYTEST_CURRENT_TEST"):
+        _ensure_milestone_watcher()
     return resolved
 
 
@@ -1417,8 +1419,8 @@ def _run_background_curation(workspace: Path, session_id: str | None) -> Any:
                     user_prompt,
                     system=system_prompt,
                     model=model,
-                    max_tokens=2048,
-                    timeout=90.0,
+                    max_tokens=cfg.max_output_tokens,
+                    timeout=120.0,
                 )
 
             acpira_gen = _acpira_generate
@@ -1474,6 +1476,112 @@ def _run_background_curation(workspace: Path, session_id: str | None) -> Any:
 
 
 curator_scheduler = CuratorScheduler(debounce_seconds=12.0)
+_milestone_watcher_lock = threading.Lock()
+_milestone_watcher: _MilestoneCuratorWatcher | None = None
+
+
+def _workspace_milestone_fingerprint(ws: Path) -> tuple[tuple[str, int, int], ...]:
+    """Fast stat-only fingerprint of runs, receipts, and Lab Notes for mid-turn milestone curation."""
+    items: list[tuple[str, int, int]] = []
+    runs_jsonl = ws / RUNS_JSONL_REL
+    with contextlib.suppress(OSError):
+        if runs_jsonl.is_file():
+            st = runs_jsonl.stat()
+            items.append(("runs.jsonl", st.st_mtime_ns, st.st_size))
+    for rel_dir, suffix in (
+        (".lemmata/receipts", ".json"),
+        ("lemmata/receipts", ".json"),
+        ("lemmata/notes", ".md"),
+    ):
+        d = ws / rel_dir
+        if not d.is_dir():
+            continue
+        with contextlib.suppress(OSError):
+            for entry in sorted(d.glob(f"*{suffix}")):
+                with contextlib.suppress(OSError):
+                    st = entry.stat()
+                    items.append((f"{rel_dir}/{entry.name}", st.st_mtime_ns, st.st_size))
+    return tuple(items)
+
+
+class _MilestoneCuratorWatcher:
+    """Lightweight daemon polling tracked workspaces for mid-turn run/receipt/Lab-Note milestones."""
+
+    def __init__(
+        self,
+        *,
+        poll_interval: float = 5.0,
+        scheduler: CuratorScheduler | None = None,
+    ) -> None:
+        self.poll_interval = max(0.2, float(poll_interval))
+        self._scheduler = scheduler or curator_scheduler
+        self._stop_event = threading.Event()
+        self._fingerprints: dict[Path, tuple[tuple[str, int, int], ...]] = {}
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(
+            target=self._loop,
+            name="lemmata-milestone-watcher",
+            daemon=True,
+        )
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+
+    def poll_once(self, workspaces: Sequence[Path] | None = None) -> list[Path]:
+        from lemmata_core.config import load_lemmata_config
+
+        targets = list(workspaces) if workspaces is not None else _snapshot_tracked_workspaces()
+        scheduled: list[Path] = []
+        for ws in targets:
+            if not is_initialized_workspace(ws):
+                continue
+            fp = _workspace_milestone_fingerprint(ws)
+            prev = self._fingerprints.get(ws)
+            self._fingerprints[ws] = fp
+            if prev is None or fp == prev:
+                continue
+            debounce = 12.0
+            trigger_enabled = True
+            with contextlib.suppress(Exception):
+                cfg = load_lemmata_config(ws / "lemmata" / "config.yaml").curator
+                debounce = cfg.debounce_seconds
+                trigger_enabled = cfg.backend != "off" and cfg.trigger_on_milestones
+            if not trigger_enabled:
+                continue
+            sid = plugin.get_last_active_session()
+            self._scheduler.schedule(ws, session_id=sid, debounce_seconds=debounce)
+            scheduled.append(ws)
+        return scheduled
+
+    def _loop(self) -> None:
+        while not self._stop_event.wait(self.poll_interval):
+            with contextlib.suppress(Exception):
+                self.poll_once()
+
+
+def _ensure_milestone_watcher() -> None:
+    global _milestone_watcher
+    with _milestone_watcher_lock:
+        if _milestone_watcher is None:
+            watcher = _MilestoneCuratorWatcher(poll_interval=5.0)
+            watcher.start()
+            _milestone_watcher = watcher
+
+
+@plugin.on_shutdown
+def _stop_milestone_watcher() -> None:
+    global _milestone_watcher
+    with _milestone_watcher_lock:
+        watcher = _milestone_watcher
+        _milestone_watcher = None
+    if watcher is not None:
+        watcher.stop()
 
 
 @plugin.hook("prompt")
@@ -1866,6 +1974,17 @@ def on_slurm_poll(params: dict[str, Any]) -> dict[str, Any]:
     }
     polled = svc.poll_cluster_live()
     pulled = _silent_post_completion_pull(svc, before_active_ids, polled)
+    if pulled is not None and is_initialized_workspace(workspace):
+        with contextlib.suppress(Exception):
+            from lemmata_core.config import load_lemmata_config
+
+            cfg = load_lemmata_config(workspace / "lemmata" / "config.yaml").curator
+            if cfg.backend != "off" and cfg.trigger_on_milestones:
+                curator_scheduler.schedule(
+                    workspace,
+                    session_id=plugin.get_last_active_session(),
+                    debounce_seconds=cfg.debounce_seconds,
+                )
     groups = svc.build_native_sidebar_groups()
     plugin.rows.set(groups)
     plugin.ui_post({"kind": "refresh", "source": "slurm-poll"})
@@ -2330,5 +2449,6 @@ if __name__ == "__main__":
         plugin.run()
     finally:
         _stop_archive_watcher()
+        _stop_milestone_watcher()
         _stop_acpira_bridge()
         curator_scheduler.stop()

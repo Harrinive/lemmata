@@ -35,7 +35,7 @@ import {
 } from 'react';
 
 import { createPortal } from 'react-dom';
-import { groupActiveWorkByClaim } from '../activeWork';
+import { groupActiveWorkByClaim, listUnlinkedActiveCompute } from '../activeWork';
 import { resolveClaimFigureCaption } from '../figureCaption';
 import {
   usePresenceTransition,
@@ -7957,9 +7957,44 @@ function KnowledgeMapInner({
       ? createPortal(filterControlsContent, headerLeftSlot)
       : null;
 
+  const unlinkedActiveCompute = useMemo(
+    () => listUnlinkedActiveCompute(graph?.active_work),
+    [graph?.active_work],
+  );
+
+  const liveComputePulseButton = useMemo(() => {
+    if (unlinkedActiveCompute.length === 0) return null;
+    const primary = unlinkedActiveCompute[0];
+    const pct =
+      typeof primary.progress?.pct === 'number' && Number.isFinite(primary.progress.pct)
+        ? `${Math.round(primary.progress.pct)}%`
+        : null;
+    const extra = unlinkedActiveCompute.length > 1 ? ` +${unlinkedActiveCompute.length - 1}` : '';
+    const shortTitle =
+      primary.title.length > 26 ? `${primary.title.slice(0, 25).trimEnd()}…` : primary.title;
+    const detail = [primary.summary, primary.progress?.stage].filter(Boolean).join(' · ');
+    return (
+      <button
+        type="button"
+        className="wb-btn wb-btn-compact wb-btn-ghost wb-live-compute-pulse"
+        data-testid="live-compute-pulse"
+        title={detail ? `${primary.title} — ${detail}` : `${primary.title} running`}
+        onClick={() => onOpenComputeView?.(primary.study_id ?? null)}
+      >
+        <span className="wb-status-dot wb-status-running" aria-hidden="true" />
+        <span>
+          {shortTitle}
+          {pct ? ` ${pct}` : ''}
+          {extra}
+        </span>
+      </button>
+    );
+  }, [unlinkedActiveCompute, onOpenComputeView]);
+
   const headerActionsPortal = headerActionSlot
     ? createPortal(
         <>
+          {liveComputePulseButton}
           {acceptCleanTriggerButton}
           {changesTriggerButton}
           {searchTriggerButton}

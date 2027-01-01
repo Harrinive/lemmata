@@ -1,6 +1,6 @@
 # 0003: Three-tier physics data inspection architecture
 
-- **Status:** Accepted
+- **Status:** Accepted (Tier-2 agent-authored views & `.lemmata/views/` path superseded by [0005](0005-compute-matrix-unified-ui-and-acpira-launchers.md) & [0006](0006-consolidate-lemmata-layout-and-cli-hooks.md))
 - **Date:** 2026-12-23
 
 ## Context

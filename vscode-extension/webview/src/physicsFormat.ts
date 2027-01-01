@@ -909,6 +909,7 @@ export function formatSourceRoleLabel(
   if (kindLow === 'run') return 'Run';
 
   const roleLow = (role ?? '').trim().toLowerCase();
+  if (roleLow === 'lab_note') return 'Lab note';
   if (roleLow === 'derivation') return 'Derivation';
   if (roleLow === 'canonical') return 'Source';
   if (roleLow === 'script') return 'Code';
@@ -969,7 +970,7 @@ export function sourceArtifactPriorityRank(art: ArtifactChip): number {
   const roleLow = (art.role ?? '').trim().toLowerCase();
   if (kindLow === 'file') {
     if (roleLow === 'derivation') return 0;
-    if (roleLow === 'canonical') return 1;
+    if (roleLow === 'lab_note' || roleLow === 'canonical') return 1;
     if (roleLow === 'script') return 2;
     if (roleLow === 'audit_log') return 4;
     if (roleLow === 'draft_history' || roleLow === 'dropped_note') return 5;

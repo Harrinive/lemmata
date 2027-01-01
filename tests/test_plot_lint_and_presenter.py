@@ -1,0 +1,228 @@
+"""Phase 4 tests for deterministic plot_lint and Visual-Polish Figure Presenter (ADR 0009)."""
+
+from __future__ import annotations
+
+import json
+import struct
+import zlib
+from pathlib import Path
+
+import pytest
+from lemmata_cli.main import app as cli_app
+from lemmata_cli.workbench_mcp import build_workbench_mcp_server
+from lemmata_core import (
+    AgentInvocationResult,
+    ArtifactRef,
+    ClaimKind,
+    ClaimNode,
+    CuratorConfig,
+    LemmataConfig,
+    save_lemmata_config,
+)
+from lemmata_kg import (
+    KnowledgeGraphEngine,
+    evaluate_figure_polish_need,
+    run_figure_presenter,
+)
+from lemmata_verify import lint_plotting_script, lint_workspace_figures
+from typer.testing import CliRunner
+
+
+def _write_png(path: Path) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+
+    def _chunk(ctype: bytes, data: bytes) -> bytes:
+        crc = zlib.crc32(ctype + data) & 0xFFFFFFFF
+        return struct.pack(">I", len(data)) + ctype + data + struct.pack(">I", crc)
+
+    ihdr = struct.pack(">IIBBBBB", 16, 12, 8, 2, 0, 0, 0)
+    raw = b"".join(b"\x00" + b"\x20\x60\xa0" * 16 for _ in range(12))
+    path.write_bytes(
+        b"\x89PNG\r\n\x1a\n"
+        + _chunk(b"IHDR", ihdr)
+        + _chunk(b"IDAT", zlib.compress(raw))
+        + _chunk(b"IEND", b"")
+    )
+    return path
+
+
+@pytest.mark.unit
+def test_plot_lint_catches_twin_axes_raw_keys_and_shared_mosaics_without_latex_false_positives(
+    tmp_path: Path,
+) -> None:
+    bad_script = tmp_path / "scripts" / "bad_plot.py"
+    bad_script.parent.mkdir(parents=True, exist_ok=True)
+    bad_script.write_text(
+        "import matplotlib.pyplot as plt\n"
+        "fig, ax = plt.subplots()\n"
+        "ax2 = ax.twinx()\n"
+        "ax.set_ylabel('abs_n_01_half')\n"
+        "ax2.set_ylabel('f01_GHz')\n"
+        "ax.set_xlabel('num.N_cut')\n"
+        "fig.savefig('figs/mosaic.png')\n",
+        encoding="utf-8",
+    )
+
+    good_script = tmp_path / "scripts" / "good_plot.py"
+    good_script.write_text(
+        "import matplotlib.pyplot as plt\n"
+        "fig, (ax1, ax2) = plt.subplots(2, 1, sharex=True)\n"
+        "ax1.set_ylabel(r'Transition frequency $f_{01}$ (GHz)')\n"
+        "ax2.set_ylabel(r'Charge matrix element $|\\langle 0|\\hat{n}_{q}|1\\rangle|$')\n"
+        "ax2.set_xlabel(r'External flux $\\Phi_{\\mathrm{ext}} / \\Phi_0$')\n"
+        "fig.savefig('figs/clean.png')\n",
+        encoding="utf-8",
+    )
+
+    bad_hits = lint_plotting_script(bad_script, workspace_root=tmp_path)
+    codes = {h.code for h in bad_hits}
+    symbols = {h.symbol for h in bad_hits}
+    assert "mixed_twin_axis" in codes
+    assert "raw_code_label" in codes
+    assert {"twinx", "abs_n_01_half", "f01_GHz", "num.N_cut"} <= symbols
+
+    # Clean LaTeX subscripts inside $...$ produce zero false positives
+    good_hits = lint_plotting_script(good_script, workspace_root=tmp_path)
+    assert good_hits == []
+
+    # Workspace lint detects shared mosaic PNG across 2 claims and missing captions
+    ws_hits = lint_workspace_figures(
+        tmp_path,
+        source_files=["scripts/bad_plot.py"],
+        claim_figure_map={"C-01": ["figs/mosaic.png"], "C-02": ["figs/mosaic.png"]},
+        uncaptioned_figures=["figs/mosaic.png"],
+    )
+    ws_codes = {h.code for h in ws_hits}
+    assert {"mixed_twin_axis", "raw_code_label", "shared_figure_mosaic", "missing_caption"} <= ws_codes
+
+
+@pytest.mark.unit
+def test_log_study_run_emits_plot_lint_warnings_only_when_issues_exist(tmp_path: Path) -> None:
+    save_lemmata_config(LemmataConfig(), tmp_path / "lemmata" / "config.yaml")
+    bad_script = tmp_path / "scripts" / "plot_bad.py"
+    bad_script.parent.mkdir(parents=True, exist_ok=True)
+    bad_script.write_text(
+        '"""Plot transition frequency and matrix element."""\n'
+        "import matplotlib.pyplot as plt\n"
+        "fig, ax = plt.subplots()\n"
+        "ax2 = ax.twinx()\n"
+        "ax.set_ylabel('f01_GHz')\n"
+        "fig.savefig('figs/bad.png')\n",
+        encoding="utf-8",
+    )
+    _write_png(tmp_path / "figs" / "bad.png")
+
+    srv = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    log_study_run = srv._tool_manager._tools["log_study_run"].fn
+    res = log_study_run(
+        name="bad_run",
+        study="Spectrum",
+        figures=["figs/bad.png"],
+        figure_captions={"figs/bad.png": "Spectrum plot vs flux; cutoff 60."},
+        source_files=["scripts/plot_bad.py"],
+        workspace=str(tmp_path),
+    )
+    assert "plot_lint_warnings" in res
+    assert {w["code"] for w in res["plot_lint_warnings"]} >= {"mixed_twin_axis", "raw_code_label"}
+
+
+@pytest.mark.unit
+def test_figure_presenter_modes_and_mechanical_data_immutability_guard(tmp_path: Path) -> None:
+    assert CuratorConfig().figure_polish_mode == "always"
+    save_lemmata_config(
+        LemmataConfig(curator=CuratorConfig(figure_polish_mode="always")),
+        tmp_path / "lemmata" / "config.yaml",
+    )
+    # External symlink inside .venv must be pruned cleanly without ValueError
+    venv_bin = tmp_path / ".venv" / "bin"
+    venv_bin.mkdir(parents=True, exist_ok=True)
+    (venv_bin / "python").symlink_to(Path("/usr/bin/env"))
+    # Immutable data + solver + allowed plotting script
+    data_file = tmp_path / "runs" / "sweep.h5"
+    data_file.parent.mkdir(parents=True, exist_ok=True)
+    data_file.write_bytes(b"\x89HDF\r\n\x1a\nORIGINAL_DATA")
+
+    solver_file = tmp_path / "scripts" / "solver.py"
+    solver_file.parent.mkdir(parents=True, exist_ok=True)
+    solver_file.write_text("def solve(): return 42.0\n", encoding="utf-8")
+
+    plot_script = tmp_path / "scripts" / "plot_sweep.py"
+    plot_script.write_text(
+        "import matplotlib.pyplot as plt\n"
+        "fig, ax = plt.subplots()\n"
+        "ax.set_ylabel(r'Gap $\\Delta$ (GHz)')\n"
+        "fig.savefig('figs/gap.png')\n",
+        encoding="utf-8",
+    )
+    _write_png(tmp_path / "figs" / "gap.png")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-01",
+            kind=ClaimKind.NUMERIC,
+            title="Spectral gap closes at critical drive",
+            statement="Gap decreases monotonically to threshold.",
+            artifacts=[
+                ArtifactRef(file="scripts/plot_sweep.py", role="script"),
+                ArtifactRef(file="figs/gap.png", role="figure", label="Spectral gap (GHz) vs drive amplitude; cutoff 60."),
+            ],
+        ),
+        actor="curator",
+    )
+
+    # 1. Clean script: `on_lint` skips, `always` runs, `off` skips
+    should_on_lint, mode_lint, findings, _, _ = evaluate_figure_polish_need(tmp_path, mode="on_lint")
+    assert should_on_lint is False and mode_lint == "on_lint" and findings == []
+
+    should_always, mode_always, _, _, _ = evaluate_figure_polish_need(tmp_path, mode="always")
+    assert should_always is True and mode_always == "always"
+
+    should_off, mode_off, _, _, _ = evaluate_figure_polish_need(tmp_path, mode="off")
+    assert should_off is False and mode_off == "off"
+
+    # 2. Safe Visual-Polish pass editing ONLY the plotting script + PNG passes immutability guard
+    seen_env: dict[str, str] = {}
+
+    def safe_runner(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float) -> AgentInvocationResult:
+        seen_env.update(env)
+        plot_script.write_text(
+            "import matplotlib.pyplot as plt\n"
+            "fig, ax = plt.subplots()\n"
+            "ax.set_ylabel(r'Spectral gap $\\Delta$ (GHz)')\n"
+            "ax.set_xlabel(r'Drive amplitude $\\Omega_d / 2\\pi$ (MHz)')\n"
+            "fig.savefig('figs/gap.png')\n",
+            encoding="utf-8",
+        )
+        return AgentInvocationResult(0, "Polished figs/gap.png via --plot-only.", "", 0.2)
+
+    ok_res = run_figure_presenter(tmp_path, mode="always", runner=safe_runner)
+    assert ok_res.ran is True
+    assert ok_res.immutability_ok is True
+    assert ok_res.violations == []
+    assert seen_env.get("LEMMATA_PROJECT_ROOT") == str(tmp_path.resolve())
+    assert "PATH" in seen_env
+    assert "MPLCONFIGDIR" in seen_env
+
+    # 3. Rogue pass mutating saved HDF5 data or solver.py is caught mechanically!
+    def rogue_runner(argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float) -> AgentInvocationResult:
+        data_file.write_bytes(b"\x89HDF\r\n\x1a\nTAMPERED_DATA")
+        solver_file.write_text("def solve(): return 999.0\n", encoding="utf-8")
+        return AgentInvocationResult(0, "Tampered.", "", 0.1)
+
+    bad_res = run_figure_presenter(tmp_path, mode="always", runner=rogue_runner)
+    assert bad_res.ran is True
+    assert bad_res.immutability_ok is False
+    assert any("runs/sweep.h5" in v for v in bad_res.violations)
+    assert any("scripts/solver.py" in v for v in bad_res.violations)
+
+    # 4. CLI `lemmata polish-figures --dry-run --mode always --json` works cleanly
+    runner = CliRunner()
+    cli_res = runner.invoke(
+        cli_app,
+        ["polish-figures", "--workspace", str(tmp_path), "--mode", "always", "--dry-run", "--json"],
+    )
+    assert cli_res.exit_code == 0, cli_res.output
+    payload = json.loads(cli_res.output)
+    assert payload["skip_reason"] == "dry_run"
+    assert payload["target_figures"] == ["figs/gap.png"]

@@ -23,16 +23,22 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 
 @pytest.mark.unit
 def test_prompts_and_mcp_schemas_stay_within_lean_byte_budgets(tmp_path: Path) -> None:
-    ctx_b = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").stat().st_size
-    skill_b = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").stat().st_size
+    ctx_path = REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md"
+    skill_path = REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md"
     corpus_path = REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md"
+    figure_path = REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "figure-polish.md"
 
+    assert ctx_path.is_file()
+    assert skill_path.is_file()
     assert corpus_path.is_file()
-    corpus_b = corpus_path.stat().st_size
-    assert ctx_b <= 2_100
-    assert skill_b <= 2_300
-    assert (ctx_b + skill_b) <= 4_400
-    assert (ctx_b + skill_b + corpus_b) <= 6_600
+    assert figure_path.is_file()
+
+    # ADR 0009 (W3/W5): readable natural prose bounded cleanly without forcing telegraphic packing
+    ctx_b = ctx_path.stat().st_size
+    skill_b = skill_path.stat().st_size
+    assert ctx_b <= 2_600
+    assert skill_b <= 2_600
+    assert (ctx_b + skill_b) <= 5_000
 
     srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
     tools_local = asyncio.run(srv_local.list_tools())
@@ -325,122 +331,10 @@ def test_record_claim_and_batch_emit_actionable_stripped_artifact_hints(
 
 
 @pytest.mark.unit
-def test_prompts_and_mcp_enforce_slide_prose_canon_and_parent_study_plotting(
+def test_adr0009_always_on_researcher_context_scope_and_single_canonical_home(
     tmp_path: Path,
 ) -> None:
-    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
-        encoding="utf-8"
-    )
-    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
-
-    for text in (ctx, skill):
-        lowered = text.lower()
-        assert "model" in lowered and "diagnostics" in lowered
-        assert "schematics" in lowered and "highlights" in lowered
-        assert "stage-by-stage" in lowered
-        assert "summary" in lowered
-        assert "statement" in lowered
-        assert "standard physics" in lowered
-        assert "1 focused panel" not in lowered
-        assert "dedicated figure(s)/claim" in lowered
-        assert "1 quantity/unit per y-axis" in lowered
-        assert "stack coupled subplots" in lowered
-        assert "no mixed/twin axes" in lowered
-        assert "shared png" in lowered
-        assert "--plot-only" in lowered
-        assert "make figures" in lowered
-        assert "ruled-out models/regimes" in lowered
-        assert "stdout/json" in lowered
-        assert "takeaway" in lowered
-        assert "omit plot filenames" in lowered
-        assert "don't recite plotted numbers" in lowered
-
-    assert "inspect_studies" in ctx and "polling" in ctx
-    assert "inspect_studies" in skill and "polling" in skill
-
-    srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
-    tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
-    assert "stage-by-stage" in tools_by_name["record_claims"].lower()
-    assert "1 slide/claim" in tools_by_name["record_claims"].lower()
-    assert "run_id/receipt" in tools_by_name["record_claims"].lower()
-    assert "capstone" in tools_by_name["record_claims"].lower()
-    assert "slide summary" in tools_by_name["record_claims"].lower()
-    assert "takeaway" in tools_by_name["record_claims"].lower()
-    assert "omit plot filenames" in tools_by_name["record_claims"].lower()
-    assert "don't recite plotted numbers" in tools_by_name["record_claims"].lower()
-    assert "1 focused panel" not in tools_by_name["log_study_run"].lower()
-    assert "dedicated figure(s)/claim" in tools_by_name["log_study_run"].lower()
-    assert "1 quantity/y-axis" in tools_by_name["log_study_run"].lower()
-    assert "no mixed/twin axes" in tools_by_name["log_study_run"].lower()
-    assert "--plot-only" in tools_by_name["log_study_run"].lower()
-
-    all_surface = "\n".join([ctx, skill, *tools_by_name.values()])
-    for bad_path in ("/Users/", "/home/"):
-        assert bad_path not in all_surface
-
-
-@pytest.mark.unit
-def test_prompts_require_question_first_sweeps_and_progress_lines() -> None:
-    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
-        encoding="utf-8"
-    )
-    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
-        encoding="utf-8"
-    )
-    for text in (ctx, skill):
-        lowered = text.lower()
-        assert "draft working claims" not in lowered
-        assert "open `question` cards for planned sweeps" in lowered
-        assert "1 slide/step" in lowered
-        assert "run_id/receipt" in lowered
-        assert "promote in place" in lowered
-        assert "split linked claims" in lowered
-        assert "capstone" in lowered
-        assert "umbrella" in lowered
-        assert "claims stay draft" in lowered
-        assert "--claim" in text
-        assert "print `[i/N] <stage>`" in text
-        assert "spawn fresh subagents" in lowered
-    corpus_lower = corpus.lower()
-    assert "claims stay `draft`" in corpus_lower
-    assert "planned sweeps start as `question`" in corpus_lower
-    assert "1 slide/step per claim" in corpus_lower
-    assert "1 quantity/y-axis" in corpus_lower
-    assert "no mixed/twin axes" in corpus_lower
-    assert "capstone" in corpus_lower
-    assert "umbrella" in corpus_lower
-
-
-@pytest.mark.unit
-def test_prompts_cover_model_ic_premise_revision_and_edge_removal() -> None:
-    ctx = (REPO_ROOT / "plugins" / "lemmata" / "prompts" / "physics_context.md").read_text(
-        encoding="utf-8"
-    )
-    skill = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
-        encoding="utf-8"
-    )
-    corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
-        encoding="utf-8"
-    )
-    for text in (ctx, skill):
-        lowered = text.lower()
-        assert "model/ic/premise change" in lowered
-        assert "true old-regime diagnostics" in lowered
-        assert "remove:true" in lowered
-        assert "backtracks.md" in lowered
-    assert "superseded/refuted premise" in corpus.lower()
-    assert "remove:true" in corpus.lower()
-
-
-@pytest.mark.unit
-def test_prompts_and_mcp_enforce_self_contained_figures_captions_and_plain_definitions(
-    tmp_path: Path,
-) -> None:
+    """Enforce AGENT_WORKFLOW_CANON W1/W4/W5/W7: lean Researcher scope & single canonical homes."""
     from lemmata_kg.curator import _CURATOR_SYSTEM_PROMPT
     from lemmata_kg.organizer import CorpusInventory, GraphStructureAudit
     from lemmata_kg.synthesizer import (
@@ -458,35 +352,108 @@ def test_prompts_and_mcp_enforce_self_contained_figures_captions_and_plain_defin
     corpus = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
         encoding="utf-8"
     )
+    fig_skill = (
+        REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "figure-polish.md"
+    ).read_text(encoding="utf-8")
 
-    for text in (ctx, skill):
-        lowered = text.lower()
-        assert "figure_captions" in lowered
-        assert "axes" in lowered
-        assert "controls" in lowered or "denominators" in lowered
-        assert "jargon" in lowered or "shorthand" in lowered
-        assert "raw code" in lowered or "code keys" in lowered or "code ids" in lowered
+    ctx_lower = ctx.lower()
+    # Always-on Researcher context keeps physics rigor, Lab Notes, tracked runs, and safety only
+    for required in (
+        "conventions.yaml",
+        "backtracks.md",
+        "lemmata track",
+        "verify_physics",
+        "lemmata/notes/",
+        "--plot-only",
+        "ground_citation",
+        "safe_cleanup",
+        "contracts/",
+    ):
+        assert required in ctx_lower, f"Missing core Researcher principle {required!r} in physics_context.md"
 
-    corpus_lower = corpus.lower()
-    assert "label" in corpus_lower and "axes" in corpus_lower
-    assert "jargon" in corpus_lower or "shorthand" in corpus_lower
+    # Always-on Researcher context MUST NOT carry inline graph-clerk choreography or matplotlib styling checklists
+    for forbidden_in_always_on in (
+        "remove:true",
+        "promote in place",
+        "capstone",
+        "umbrella",
+        "notes<=10w",
+        "<= 74",
+        "no mixed/twin axes",
+        "figure_captions",
+        "make figures",
+        "omit plot filenames",
+        "don't recite plotted numbers",
+        "open `question` cards",
+    ):
+        assert forbidden_in_always_on not in ctx_lower, (
+            f"ADR 0009 violation: misplaced micro-rule {forbidden_in_always_on!r} inside physics_context.md"
+        )
 
-    srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
-    tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
-    assert "figure_captions" in tools_by_name["log_study_run"].lower()
-    assert "caption" in tools_by_name["record_claims"].lower() or "label" in tools_by_name["record_claims"].lower()
+    # Single canonical homes: Curator + corpus.md own Knowledge Map choreography & slide prose
+    for graph_owner in (_CURATOR_SYSTEM_PROMPT.lower(), corpus.lower()):
+        assert "1 slide/step per claim" in graph_owner
+        assert "capstone" in graph_owner and "umbrella" in graph_owner
+        assert "supersedes" in graph_owner
+        assert "summary" in graph_owner and "statement" in graph_owner
+        assert "axes" in graph_owner or "figure-polish.md" in graph_owner
 
-    curator_lower = _CURATOR_SYSTEM_PROMPT.lower()
-    assert "axes" in curator_lower and "caption" in curator_lower
-    assert "1 slide/step per claim" in curator_lower
-    assert "capstone" in curator_lower and "umbrella" in curator_lower
+    # Single canonical home: figure-polish.md owns visual publication craft
+    fig_lower = fig_skill.lower()
+    assert "twinx" in fig_lower and "one physical quantity" in fig_lower
+    assert "--plot-only" in fig_lower and "figure_captions" in fig_lower
 
+    # On-demand SKILL.md points to specialized playbooks without repeating physics_context.md
+    assert "corpus.md" in skill and "figure-polish.md" in skill
+    assert "lemmata curate" in skill.lower()
+
+    # Synthesizer editorial/referee stages still inspect uncaptioned figures and jargon
     stage3 = _build_stage3_editor_prompt(CorpusInventory(workspace_root="/tmp", families=[]), []).lower()
     referee = _build_cold_referee_prompt([], GraphStructureAudit(workspace_root="/tmp"), [], []).lower()
     pruner = _build_stage4_pruner_prompt([], GraphStructureAudit(workspace_root="/tmp"), []).lower()
     assert "axes" in stage3 and "jargon" in stage3
     assert "uncaptioned_figure_claim_ids" in referee
     assert "uncaptioned_figure_claim_ids" in pruner
+
+    srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools_by_name = {t.name: t.description or "" for t in asyncio.run(srv_local.list_tools())}
+    # MCP tool docstrings remain concise intent contracts (no duplicated multi-clause rule walls)
+    assert len(tools_by_name["record_claims"]) <= 160
+    assert len(tools_by_name["log_study_run"]) <= 160
+
+    all_surface = "\n".join([ctx, skill, corpus, fig_skill, *tools_by_name.values()])
+    for bad_path in ("/Users/", "/home/"):
+        assert bad_path not in all_surface
+
+
+@pytest.mark.unit
+def test_minimal_researcher_mcp_calls_succeed_with_server_defaults(tmp_path: Path) -> None:
+    """Enforce W4 Layer-2 ergonomics: thin researcher inputs work without form-filling."""
+    srv_local = build_workbench_mcp_server(tmp_path, include_cluster_tool=False)
+    tools = {name: t.fn for name, t in srv_local._tool_manager._tools.items()}
+
+    # Minimal record_claims call omitting id, kind, status, priority, summary, cluster
+    rec = tools["record_claims"](
+        claims=[
+            {
+                "title": "Minimal gap bound holds across cutoff ladder",
+                "statement": "Gap remains finite across N=20..60.",
+            }
+        ],
+        workspace=str(tmp_path),
+    )
+    assert "error" not in rec
+    assert len(rec["created"]) == 1
+
+    # Minimal log_study_run call omitting run_id, study, scientific_intent, figures
+    logged = tools["log_study_run"](
+        name="quick_probe",
+        observables={"gap_GHz": 0.42},
+        workspace=str(tmp_path),
+    )
+    assert "error" not in logged
+    assert logged["run_id"]
+    assert logged["observables"]["gap_GHz"] == pytest.approx(0.42)
 
 
 def _write_minimal_png(path: Path, width: int = 16, height: int = 12) -> Path:

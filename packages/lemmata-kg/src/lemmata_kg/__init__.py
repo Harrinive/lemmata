@@ -20,6 +20,10 @@ from lemmata_kg.crosscheck import (
     load_crosschecks,
     record_crosscheck,
 )
+from lemmata_kg.curate_trigger import (
+    run_debounced_curation_worker,
+    trigger_async_curation,
+)
 from lemmata_kg.curator import (
     BackgroundKnowledgeCurator,
     ClaimProposalDelta,
@@ -42,6 +46,15 @@ from lemmata_kg.engine import (
     RefutationReport,
     is_claim_protected,
     update_curator_watermarks,
+)
+from lemmata_kg.figure_presenter import (
+    FigurePolishMode,
+    FigurePolishResult,
+    collect_figure_polish_targets,
+    evaluate_figure_polish_need,
+    run_figure_presenter,
+    snapshot_protected_science_files,
+    verify_no_protected_mutations,
 )
 from lemmata_kg.frontier import (
     build_context_packet,
@@ -66,6 +79,13 @@ from lemmata_kg.markdown_store import (
     parse_claim_markdown,
     render_claim_markdown,
     validate_claim_id,
+)
+from lemmata_kg.notes import (
+    LabNoteSummary,
+    detect_changed_lab_notes,
+    discover_lab_notes,
+    is_lab_note_path,
+    write_lab_note,
 )
 from lemmata_kg.organizer import (
     CorpusFamily,
@@ -138,8 +158,11 @@ __all__ = [
     "CuratorState",
     "EdgeProposalDelta",
     "EvidenceBundle",
+    "FigurePolishMode",
+    "FigurePolishResult",
     "GraphStructureAudit",
     "KnowledgeGraphEngine",
+    "LabNoteSummary",
     "LensProjection",
     "LensSpec",
     "LineageHint",
@@ -162,6 +185,7 @@ __all__ = [
     "build_workbench_mcp_config",
     "check_edge_semantics",
     "clear_active_session",
+    "collect_figure_polish_targets",
     "compact_structure_warnings",
     "compute_effective_upstream_boundary",
     "compute_event_hash",
@@ -173,13 +197,17 @@ __all__ = [
     "crosscheck_context_sha256",
     "derive_core_order",
     "derive_core_order_map",
+    "detect_changed_lab_notes",
+    "discover_lab_notes",
     "effective_claim_status",
     "ensure_main_paper_lens",
+    "evaluate_figure_polish_need",
     "evaluate_graph_staleness",
     "extract_curation_delta",
     "extract_dossiers_from_text",
     "is_claim_protected",
     "is_claim_staleness_eligible",
+    "is_lab_note_path",
     "isolated_worktree",
     "list_active_work",
     "load_crosschecks",
@@ -200,16 +228,22 @@ __all__ = [
     "render_claim_markdown",
     "resolve_workbench_mcp_spec",
     "run_cold_referee_polish",
+    "run_debounced_curation_worker",
     "run_editorial_board_synthesis",
+    "run_figure_presenter",
     "run_independent_verifier",
     "run_research_loop",
     "run_single_cycle",
     "run_stage_a",
     "save_lens",
     "scan_research_corpus",
+    "snapshot_protected_science_files",
+    "trigger_async_curation",
     "unlink_activity_claim",
     "update_activity_state",
     "update_curator_watermarks",
     "validate_claim_id",
+    "verify_no_protected_mutations",
+    "write_lab_note",
     "write_physics_brief",
 ]

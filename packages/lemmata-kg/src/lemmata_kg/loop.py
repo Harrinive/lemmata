@@ -740,6 +740,10 @@ def run_single_cycle(
                 missing_checks=missing_checks,
             )
             brief_path_str = str(bp.relative_to(root))
+        with suppress(Exception):
+            from lemmata_kg.curate_trigger import trigger_async_curation
+
+            trigger_async_curation(root, reason="loop_cycle")
 
         failure = deadline_reason() or ("review_failed" if verdict == "needs_revision" else None)
         final_activity_state = "failed" if failure else "done"

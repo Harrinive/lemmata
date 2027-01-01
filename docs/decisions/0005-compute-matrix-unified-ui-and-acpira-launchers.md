@@ -1,6 +1,6 @@
 # 0005: Compute Matrix Studies, Zero-Distraction Programmatic Data, Unified Compact UI & Acpira Launchers
 
-- **Status:** Accepted (floating flyout drawer and subbar chrome clauses superseded by [0007](0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md))
+- **Status:** Accepted (floating flyout drawer, subbar chrome, and `Compute Matrix` naming superseded by [0007](0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md); figure-polish workflow ownership superseded by [0009](0009-agent-workflow-role-separation-and-prompt-design.md))
 - **Date:** 2026-12-25
 
 ## Context

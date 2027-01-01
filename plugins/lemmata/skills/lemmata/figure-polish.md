@@ -1,0 +1,21 @@
+# Figure Polish & Visual Presentation Craft
+
+Use this playbook when running Visual-Polish Mode (`Figure Presenter`) or when explicitly polishing publication/Knowledge-Map figures from saved simulation data.
+
+## Hard Safety Boundary
+- **Data & solver immutability:** NEVER modify solver physics modules, `lemmata/contracts/`, or saved numerical datasets (`.h5`, `.hdf5`, `.npz`, `.npy`, `.csv`, `.tsv`).
+- **Plot-only execution:** Regenerate figures strictly by editing plotting code and running `--plot-only` against existing saved outputs.
+
+## Figure Design Principles
+1. **Dedicated figure(s) per claim inside the parent study:**
+   - Attach each claim's own focused visual inside the parent simulation's `--study` (never create a separate `"Make Figures"` study and never share one multi-claim mosaic PNG across multiple distinct claims).
+2. **One physical quantity and unit per y-axis:**
+   - Never mix two different physical quantities or units on one y-axis or via `twinx()` / `twiny()` / `secondary_yaxis()`.
+   - When two coupled observables must be compared over the same sweep axis, stack clean vertical subplots with a shared x-axis (`plt.subplots(2, 1, sharex=True)`).
+3. **Plain, self-contained physics labels:**
+   - Replace every raw `snake_case` or dotted code identifier (such as `abs_n_01_half`, `f01_GHz`, `num.N_cut`) with clean physics names, LaTeX math symbols, explicit units, and clear denominators/normalizations.
+   - Label every plotted curve, control/baseline, threshold, and highlight cleanly in the legend or direct annotations.
+4. **Concise reading-key captions:**
+   - Provide a crisp caption in `log_study_run(..., figure_captions={path: "..."})` and matching figure artifact `label` on the claim stating: (a) what the axes show (units/scale/denominator), (b) which series/controls/highlights are plotted, and (c) the fixed model/regime setup.
+5. **Visual inspection before finishing:**
+   - Visually inspect every regenerated PNG/SVG to verify there is zero overlapping text, zero clipped axis labels, legible tick/legend typography at card and expanded sizes, and clear contrast.

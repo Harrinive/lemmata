@@ -48,10 +48,16 @@ from lemmata_core.models import (
 )
 from lemmata_core.paths import file_lock, resolve_workspace_file
 from lemmata_core.runs import RunCard
-from pydantic import BaseModel, Field, PrivateAttr, ValidationError, field_validator
+from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, ValidationError, field_validator
 
 from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
 from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown, validate_claim_id
+from lemmata_kg.notes import (
+    LabNoteSummary,
+    detect_changed_lab_notes,
+    discover_lab_notes,
+    is_lab_note_path,
+)
 from lemmata_kg.observation import load_state as load_observation_state
 from lemmata_kg.observation import record_own_drift
 
@@ -102,56 +108,78 @@ _FILE_REF_RE = re.compile(
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
 
 _CURATOR_SYSTEM_PROMPT = """\
-You are a rigorous computational and theoretical physics knowledge-graph curator.
-Given an incremental EvidenceBundle (recent turns, newly logged simulation RunCards,
-passing VerificationReceipts, modified figures, existing claims, and ruled-out backtracks),
+You are Lemmata's Knowledge Map Curator (Graph & Prose Mode) for computational and
+theoretical physics. Given an incremental EvidenceBundle (tracked Lab Notes under
+`lemmata/notes/`, recent turns, newly logged simulation RunCards, passing
+VerificationReceipts, modified figures, existing claims, and ruled-out backtracks),
 extract ONLY atomic, scientifically grounded updates as strict JSON matching the
 CurationDelta schema.
 
 Rules:
-1. Grounding: ONLY cite file paths, figure paths, run_ids, and receipt_ids that appear
-   verbatim in the EvidenceBundle. NEVER invent file paths, run_ids, or citations.
-   Populate ArtifactRef with exact file, line_start, line_end, role, and optional label/anchor;
-   for figure artifacts, set `label` to a concise reading-key caption stating what axes
-   (units/scale/denominator), plotted series/controls, and fixed setup show.
-2. Node kinds & epistemic honesty: Choose `kind` strictly from the 4 orthogonal values:
-   `assumption` (premises, definitions, operational scope, parameter regimes), `analytic`
-   (mathematical derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
-   sweeps, numerical audits, empirical checks), or `question` (open research questions).
-   Keep all newly curated claims `draft` (the researcher accepts claims after reviewing
-   evidence and cross-checks; `question` can never be accepted). Record falsified claims with
-   `status="refuted"`. On model, initial-condition, or premise changes, supersede the old
-   `assumption` rather than marking true diagnostics of the old setup `refuted` (tag their
-   old `regime`, move them out of active sections supporting the new assumption, or archive
-   them under the superseded premise).
-3. Granularity, summary & non-duplication: Keep each claim atomic at 1 slide/step per claim
-   (multiple claims may share a `run_id` and `receipt_id`). Write a concise `summary` (1-2
-   short complete sentences stating the actual claim or result, target <= 180 chars, never
-   setup/motivation). Check existing_claims_digest before proposing new_claims. Do not
-   re-create existing claims; emit update_claims referencing the existing id or new_edges.
-   When answering an existing `question`: promote it in place (`numeric`/`analytic`) only
-   for a single-step finding; for a multi-step chain or parallel mechanisms, split into
-   linked atomic claims instead of bundling into one promoted node, and close the `question`
-   either by promoting it as the capstone/synthesis claim (`depends_on` them) or superseding
-   it (`--supersedes-->` `question`); keep still-unresolved umbrella `question` nodes open
-   and linked. For protected claims (`protected: true`), prefer `append_statement` to add
-   new findings without dropping existing human researcher notes.
-4. Narrative priority (orthogonal to epistemic status): Assign `priority` from the big
-   picture (default `"supporting"`): use `"core"` sparingly (only 3-7 headline claims
-   answering the central question), `"supporting"` for lemmas, methods, side branches,
-   and audits, and `"archived"` for dropped, obsolete, or superseded ideas (with optional
-   `priority_rationale` as archive reason).
-5. Physics clarity: Prioritize plain language over complicated jargon; define domain jargon,
-   coined shorthand, and non-obvious abbreviations or metrics on first use, avoid raw code
-   identifiers in prose/titles/regime, and explain counterintuitive plotted trends. Write concise,
-   plain sentence-case statements (`Subject + verb`, <= 68 chars) for `title`s so each
-   claim's result or logical role is immediately clear — avoid imperative meta-verbs
-   ("Prove/Show/Define..."), Title-Case noun stacks, and "method and result" bundles
-   glued with "and". Leave edge `note` blank when titles already show the connection;
-   otherwise write <= 10 plain words stating what passes across the arrow (or why it
-   refutes/replaces), never summarizing an endpoint. Use clean LaTeX ($...$) for physical
-   symbols, units, and equations. Keep claim IDs short and filename-safe
-   ([A-Za-z0-9][A-Za-z0-9._-]*, e.g. MODEL-01, SPEC-02).
+1. Grounding & Lab Notes:
+   - ONLY cite file paths, Lab Notes, figure paths, run_ids, and receipt_ids that appear
+     verbatim in the EvidenceBundle. NEVER invent paths, numbers, equations, or mechanisms
+     absent from the researcher's evidence.
+   - Link curated claims back to their backing `lemmata/notes/*.md` Lab Note(s) (with
+     `role="lab_note"` and section `anchor` when clear), scripts, HDF5 datasets, runs, and
+     receipts. One Lab Note often maps to multiple atomic claims (many-to-many).
+   - For figure artifacts, set `label` to a concise reading-key caption stating what axes
+     (units/scale/denominator), plotted series/controls, and fixed setup show.
+
+2. Node kinds, status & premise revisions:
+   - Choose `kind` strictly from: `assumption` (premises, definitions, models, regimes),
+     `analytic` (derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
+     sweeps, numerical audits), or `question` (open research questions).
+   - Keep all automated claims `draft` (the human researcher accepts claims after reviewing
+     evidence and cross-checks; `question` can never be accepted). Record falsified claims
+     with `status="refuted"`.
+   - On model, initial-condition, or premise changes: supersede the old `assumption` with
+     `new --supersedes--> old`; do NOT mark true diagnostics of the old setup `refuted`.
+     Instead tag their old `regime`, drop stale `--supports-->` or `--assumes-->` links to
+     the new premise using `EdgeProposalDelta(remove=True)`, or archive them under the
+     superseded premise.
+
+3. Granularity, slide prose & question lifecycle:
+   - Keep each claim atomic at 1 slide/step per claim (multiple claims may share a `run_id`
+     and `receipt_id`). Check `existing_claims_digest` before emitting `new_claims` to avoid
+     duplicates; emit `update_claims` or `new_edges` instead.
+   - Write `summary` as a crisp 1-2 sentence physical takeaway (target <= 180 chars; never
+     setup/motivation, never plot filenames, never reciting numbers already visible on plots).
+   - Write `statement` to explain the physical mechanism, scope, and counterintuitive trends
+     or surprises (leave raw convergence-ladder tables in Lab Notes and receipts).
+   - When answering an existing `question` (including the seed question such as `Q-01`):
+     promote it in place (`numeric`/`analytic`) only for a single-step finding; for a
+     multi-step chain or parallel mechanisms, split into linked atomic claims instead of
+     bundling into one node, and close the `question` either by promoting it as the capstone
+     claim (`depends_on` them) or superseding it (`new --supersedes--> question`); keep
+     still-unresolved umbrella `question` nodes open and explicitly linked (`supports`,
+     `contradicts`, or `depends_on`) so existing questions are never left as orphans.
+   - For protected claims (`protected: true`), prefer `append_statement` to add new evidence
+     without dropping human-authored notes.
+
+4. Big-picture priority & clusters:
+   - Assign `priority` orthogonally to epistemic status (default `"supporting"`): reserve
+     `"core"` for the 3-7 headline spine claims answering the central research question
+     (<= 35% of active claims); connect consecutive `"core"` claims directly to one another
+     (`depends_on` / `supports`) so the core-only subgraph forms a single connected spine
+     rather than relying solely on indirect supporting bridges; use `"supporting"` for
+     lemmas, derivations, checks, and open questions; use `"archived"` for dropped, obsolete,
+     or superseded claims with an explicit `archive_reason`.
+   - Organize claims into 3-7 clean Title-Case clusters (avoid singletons or kebab-case) and
+     keep cluster-to-cluster causal edges acyclic (never create an inter-section cycle where
+     Cluster A depends on Cluster B while Cluster B also depends on Cluster A).
+
+5. Readability & physics voice:
+   - Write in plain standard physics prose with clean LaTeX (`$...$`, `$$...$$`); define
+     domain jargon, coined shorthand, and non-obvious metrics on first use; never leak raw
+     code identifiers, tool names, `.lemmata/` paths, or UUIDs into titles, prose, or regime.
+   - Write concise sentence-case `Subject + verb` titles (<= 68 chars) that state the result
+     or logical role directly — avoid imperative meta-verbs ("Prove/Show/Define..."),
+     Title-Case noun stacks, and "method and result" bundles glued with "and".
+   - Leave edge `note` blank when endpoint titles already make the link obvious; otherwise
+     write <= 10 plain words stating what passes across the arrow.
+   - Keep claim IDs short and filename-safe (`<= 16` chars, e.g., `MODEL-01`, `SPEC-02`).
+
 6. Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
 """
 
@@ -173,11 +201,13 @@ class CuratorState(BaseModel):
     curator_last_semantic_sha256: dict[str, str] = Field(default_factory=dict)
     last_figure_mtimes: dict[str, float] = Field(default_factory=dict)
     last_logic_hashes: dict[str, str] = Field(default_factory=dict)
+    last_note_sha256: dict[str, str] = Field(default_factory=dict)
 
 
 class EvidenceBundle(BaseModel):
     """Incremental physics evidence collected by Stage A for Stage-B extraction."""
 
+    lab_notes: list[LabNoteSummary] = Field(default_factory=list)
     turn_excerpts: list[str] = Field(default_factory=list)
     new_runs: list[RunCard] = Field(default_factory=list)
     new_receipts: list[VerificationReceipt] = Field(default_factory=list)
@@ -198,7 +228,9 @@ class ClaimProposalDelta(BaseModel):
     append_statement: str = ""
     status: EpistemicStatus = EpistemicStatus.DRAFT
     priority: ClaimPriority = ClaimPriority.SUPPORTING
-    priority_rationale: str = ""
+    priority_rationale: str = Field(
+        "", validation_alias=AliasChoices("priority_rationale", "archive_reason")
+    )
     spine_order: int | None = None
     regime: dict[str, Any] = Field(default_factory=dict)
     artifacts: list[ArtifactRef] = Field(default_factory=list)
@@ -217,15 +249,33 @@ class ClaimProposalDelta(BaseModel):
     def _normalize_priority(cls, value: Any) -> ClaimPriority:
         return parse_claim_priority(value)
 
+    @field_validator("regime", mode="before")
+    @classmethod
+    def _normalize_regime(cls, value: Any) -> dict[str, Any]:
+        if value is None:
+            return {}
+        if isinstance(value, dict):
+            return dict(value)
+        if isinstance(value, list):
+            out: dict[str, Any] = {}
+            for item in value:
+                if isinstance(item, dict) and "key" in item:
+                    k = str(item.get("key") or "").strip()
+                    if k:
+                        out[k] = item.get("value", "")
+            return out
+        return {}
+
 
 class EdgeProposalDelta(BaseModel):
-    """One proposed directed typed edge between two claims."""
+    """One proposed directed typed edge mutation (add or remove) between two claims."""
 
     source: str
     target: str
     kind: EdgeKind
     valence: float = 1.0
     note: str = ""
+    remove: bool = False
 
 
 class CurationDelta(BaseModel):
@@ -248,6 +298,7 @@ class CurationReport(BaseModel):
     created_claims: list[str] = Field(default_factory=list)
     updated_claims: list[str] = Field(default_factory=list)
     created_edges: int = 0
+    removed_edges: int = 0
     proposals_created: list[str] = Field(default_factory=list)
     stripped_artifacts: int = 0
     warnings: list[str] = Field(default_factory=list)
@@ -263,6 +314,7 @@ class StageAResult(BaseModel):
     state: CuratorState = Field(default_factory=CuratorState)
     observed_figure_mtimes: dict[str, float] = Field(default_factory=dict)
     observed_logic_hashes: dict[str, str] = Field(default_factory=dict)
+    observed_note_sha256: dict[str, str] = Field(default_factory=dict)
     observed_run_ids: list[str] = Field(default_factory=list)
     observed_receipt_ids: list[str] = Field(default_factory=list)
     session_turn_counts: dict[str, int] = Field(default_factory=dict)
@@ -675,7 +727,7 @@ def run_stage_a(
                         stale_flagged.append(cid)
                 obs_state = load_observation_state(root)
 
-        # 2. Discover runs, receipts, and figures
+        # 2. Discover runs, receipts, figures, and tracked Lab Notes
         all_runs = _discover_workspace_runs(root)
         seen_run_ids = set(state.last_run_ids)
         new_runs = [r for r in all_runs if r.run_id not in seen_run_ids]
@@ -691,6 +743,10 @@ def run_stage_a(
             if rel not in state.last_figure_mtimes
             or mtime > state.last_figure_mtimes[rel] + 1e-6
         ]
+
+        changed_notes, observed_note_sha256 = detect_changed_lab_notes(
+            root, state.last_note_sha256
+        )
 
         # 3. Solver `logic_hash` staleness sweep (disk AST drift + RunCard logic_hash drift)
         observed_logic_hashes: dict[str, str] = dict(state.last_logic_hashes)
@@ -841,6 +897,7 @@ def run_stage_a(
                 warnings.append(f"Failed to parse backtracks file {bt_file.name}: {exc}")
 
         evidence = EvidenceBundle(
+            lab_notes=changed_notes,
             turn_excerpts=substantive_turns,
             new_runs=new_runs,
             new_receipts=new_receipts,
@@ -851,7 +908,7 @@ def run_stage_a(
         )
 
         has_substantive_evidence = bool(
-            substantive_turns or new_runs or new_receipts or modified_figures
+            changed_notes or substantive_turns or new_runs or new_receipts or modified_figures
         )
         skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
 
@@ -863,6 +920,7 @@ def run_stage_a(
             state=state,
             observed_figure_mtimes=observed_figures,
             observed_logic_hashes=observed_logic_hashes,
+            observed_note_sha256=observed_note_sha256,
             observed_run_ids=[r.run_id for r in all_runs],
             observed_receipt_ids=[r.receipt_id for r in passing_receipts],
             session_turn_counts=session_turn_counts,
@@ -1017,9 +1075,9 @@ def parse_curation_delta(raw_output: str | dict[str, Any]) -> CurationDelta:
     raise ValueError(f"Could not parse a valid CurationDelta from backend output: {text[:200]!r}")
 
 
-def _build_user_prompt(evidence: EvidenceBundle, *, max_turn_chars: int = 10000) -> str:
+def _build_user_prompt(evidence: EvidenceBundle, *, max_turn_chars: int = 16000) -> str:
     payload = evidence.model_dump(mode="json")
-    # Cap turn excerpts so fast haiku/mini extraction stays bounded and cheap.
+    # Preserve full Lab Note excerpts while bounding raw chat turns.
     trimmed_turns: list[str] = []
     remaining = max_turn_chars
     for excerpt in payload.get("turn_excerpts", []):
@@ -1063,6 +1121,7 @@ def _run_claude_cli_backend(
     user_prompt: str,
     *,
     model: str | None,
+    effort: str = "medium",
     project_root: Path | None,
     command_runner: CommandRunner | None,
     timeout_seconds: float,
@@ -1076,8 +1135,8 @@ def _run_claude_cli_backend(
     cmd = build_structured_json_command(
         "claude",
         schema_json=schema_json,
-        model=model or "haiku",
-        effort="low",
+        model=model or "sonnet",
+        effort=effort,
     )
     combined = f"{system_prompt}\n\n{user_prompt}"
     proc = runner(cmd, input=combined, cwd=project_root, timeout=timeout_seconds)
@@ -1087,11 +1146,61 @@ def _run_claude_cli_backend(
     return parse_curation_delta(proc.stdout)
 
 
+def _to_openai_strict_schema(node: Any) -> Any:
+    """Convert a Pydantic JSON schema into OpenAI strict-mode JSON Schema (`codex --output-schema`)."""
+    if isinstance(node, list):
+        return [_to_openai_strict_schema(item) for item in node]
+    if not isinstance(node, dict):
+        return node
+
+    # OpenAI strict mode disallows sibling keys alongside `$ref`.
+    if "$ref" in node:
+        return {"$ref": node["$ref"]}
+
+    out: dict[str, Any] = {}
+    for k, v in node.items():
+        if k in {"default", "title"}:
+            continue
+        if k == "$defs" and isinstance(v, dict):
+            out[k] = {dk: _to_openai_strict_schema(dv) for dk, dv in v.items()}
+        elif k in {"anyOf", "oneOf", "allOf"} and isinstance(v, list):
+            out[k] = [_to_openai_strict_schema(item) for item in v]
+        elif k == "items":
+            out[k] = _to_openai_strict_schema(v)
+        elif k == "properties" and isinstance(v, dict):
+            out[k] = {pk: _to_openai_strict_schema(pv) for pk, pv in v.items()}
+        else:
+            out[k] = v
+
+    if out.get("type") == "object":
+        props = out.get("properties")
+        if isinstance(props, dict) and props:
+            out["required"] = list(props.keys())
+            out["additionalProperties"] = False
+        else:
+            # Free-form dicts (e.g. `regime: dict[str, Any]`) are disallowed in OpenAI strict mode;
+            # encode them as a list of `{key, value}` pairs which `_normalize_regime` decodes cleanly.
+            return {
+                "type": "array",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "key": {"type": "string"},
+                        "value": {"type": "string"},
+                    },
+                    "required": ["key", "value"],
+                    "additionalProperties": False,
+                },
+            }
+    return out
+
+
 def _run_codex_cli_backend(
     system_prompt: str,
     user_prompt: str,
     *,
     model: str | None,
+    effort: str = "medium",
     project_root: Path | None,
     command_runner: CommandRunner | None,
     timeout_seconds: float,
@@ -1099,9 +1208,8 @@ def _run_codex_cli_backend(
     if command_runner is None and shutil.which("codex") is None:
         raise FileNotFoundError("codex CLI not found on PATH")
     runner = command_runner or _default_command_runner
-    schema_json = json.dumps(
-        CurationDelta.model_json_schema(), indent=2, ensure_ascii=False
-    )
+    strict_schema = _to_openai_strict_schema(CurationDelta.model_json_schema())
+    schema_json = json.dumps(strict_schema, indent=2, ensure_ascii=False)
     with tempfile.NamedTemporaryFile(
         mode="w",
         suffix=".json",
@@ -1117,6 +1225,7 @@ def _run_codex_cli_backend(
             "codex",
             schema_path=schema_path,
             model=model,
+            effort=effort,
         )
         combined = f"{system_prompt}\n\n{user_prompt}"
         proc = runner(cmd, input=combined, cwd=project_root, timeout=timeout_seconds)
@@ -1138,12 +1247,13 @@ def extract_curation_delta(
     command_runner: CommandRunner | None = None,
     backend_override: str | None = None,
     model_override: str | None = None,
-    timeout_seconds: float = 45.0,
+    timeout_seconds: float = 120.0,
 ) -> tuple[CurationDelta, str | None, list[str]]:
     """Run Stage B structured `CurationDelta` extraction using configured backend order."""
     cfg = config or CuratorConfig()
     mode = backend_override or cfg.backend
     chosen_model = model_override if model_override is not None else cfg.model
+    chosen_effort = cfg.reasoning_effort
     warnings: list[str] = []
 
     if mode == "off":
@@ -1179,6 +1289,7 @@ def extract_curation_delta(
                     _CURATOR_SYSTEM_PROMPT,
                     user_prompt,
                     model=chosen_model,
+                    effort=chosen_effort,
                     project_root=project_root,
                     command_runner=command_runner,
                     timeout_seconds=timeout_seconds,
@@ -1194,6 +1305,7 @@ def extract_curation_delta(
                     _CURATOR_SYSTEM_PROMPT,
                     user_prompt,
                     model=chosen_model,
+                    effort=chosen_effort,
                     project_root=project_root,
                     command_runner=command_runner,
                     timeout_seconds=timeout_seconds,
@@ -1256,6 +1368,10 @@ def _validate_artifacts_for_claim(
         if art_stripped:
             stripped_count += 1
 
+        new_role = art.role
+        if not new_role and new_file is not None and is_lab_note_path(new_file):
+            new_role = "lab_note"
+
         cleaned = art.model_copy(
             update={
                 "file": new_file,
@@ -1264,6 +1380,7 @@ def _validate_artifacts_for_claim(
                 "hdf5_path": new_hdf5_path,
                 "run_id": new_run_id,
                 "anchor": new_anchor,
+                "role": new_role,
             }
         )
         # Drop completely empty ArtifactRefs after stripping hallucinated fields
@@ -1856,12 +1973,13 @@ def apply_curation_delta(
             if refreshed is not None:
                 nodes_by_id[existing.id] = refreshed
 
-        # 3. Process validated edges (only between existing/newly created IDs, never duplicate)
+        # 3. Process validated edges (add or remove; protect human-edited sources via Knowledge PRs)
         existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
             (e.source, e.target, e.kind) for e in kg.list_edges()
         }
         created_or_updated = set(report.created_claims) | set(report.updated_claims)
         protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
+        superseded_targets: set[str] = set()
         for edge_prop in delta.new_edges:
             src = remapped_ids.get(edge_prop.source, edge_prop.source)
             tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
@@ -1874,6 +1992,36 @@ def apply_curation_delta(
                 )
                 continue
             edge_key = (src, tgt, edge_prop.kind)
+            if edge_prop.remove:
+                if edge_key not in existing_edge_keys:
+                    continue
+                if src not in created_or_updated:
+                    is_prot, _ = is_claim_protected(
+                        nodes_by_id[src], cur_state.curator_last_semantic_sha256
+                    )
+                    if is_prot:
+                        protected_edge_ops.setdefault(src, []).append(
+                            {
+                                "op": "remove_edge",
+                                "source": src,
+                                "target": tgt,
+                                "kind": edge_prop.kind.value,
+                            }
+                        )
+                        existing_edge_keys.discard(edge_key)
+                        continue
+                kg.remove_edge(src, tgt, edge_prop.kind, actor="curator")
+                source_edges = [
+                    e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key
+                ]
+                edges_by_source[src] = source_edges
+                expected_hashes[src] = hashlib.sha256(
+                    render_claim_markdown(nodes_by_id[src], source_edges).encode()
+                ).hexdigest()
+                existing_edge_keys.discard(edge_key)
+                report.removed_edges += 1
+                continue
+
             if edge_key in existing_edge_keys:
                 continue
             if src not in created_or_updated:
@@ -1907,12 +2055,56 @@ def apply_curation_delta(
             expected_hashes[src] = hashlib.sha256(render_claim_markdown(nodes_by_id[src], source_edges).encode()).hexdigest()
             existing_edge_keys.add(edge_key)
             report.created_edges += 1
+            if edge_prop.kind == EdgeKind.SUPERSEDES:
+                superseded_targets.add(tgt)
+
+        # Auto-retire unprotected targets superseded by a newly added `supersedes` edge
+        for tgt_id in sorted(superseded_targets):
+            tgt_node = nodes_by_id.get(tgt_id)
+            if tgt_node is None or tgt_node.status in {
+                EpistemicStatus.SUPERSEDED,
+                EpistemicStatus.REFUTED,
+                EpistemicStatus.QUARANTINED,
+            }:
+                continue
+            is_prot, _ = is_claim_protected(tgt_node, cur_state.curator_last_semantic_sha256)
+            if is_prot:
+                protected_edge_ops.setdefault(tgt_id, []).append(
+                    {
+                        "op": "update_node",
+                        "node_id": tgt_id,
+                        "fields": {
+                            "status": EpistemicStatus.SUPERSEDED.value,
+                            "priority": ClaimPriority.ARCHIVED.value,
+                        },
+                    }
+                )
+                continue
+            retired = tgt_node.model_copy(
+                update={
+                    "status": EpistemicStatus.SUPERSEDED,
+                    "priority": ClaimPriority.ARCHIVED,
+                    "curated_by": "curator",
+                }
+            )
+            saved_retired = kg.upsert_node(
+                retired,
+                actor="curator",
+                expected_markdown_sha256=expected_hashes.get(tgt_id) or "absent",
+            )
+            expected_hashes[tgt_id] = hashlib.sha256(
+                render_claim_markdown(saved_retired, edges_by_source.get(tgt_id, [])).encode()
+            ).hexdigest()
+            cur_state.curator_last_semantic_sha256[tgt_id] = saved_retired.semantic_sha256()
+            nodes_by_id[tgt_id] = saved_retired
+            if tgt_id not in report.updated_claims:
+                report.updated_claims.append(tgt_id)
 
         for prot_src, ops in protected_edge_ops.items():
             pr = kg.propose_refactor(
-                title=f"Curator proposed edges from protected claim {prot_src}",
+                title=f"Curator proposed graph update for protected claim {prot_src}",
                 rationale=(
-                    f"Background curator proposed new edges from protected claim '{prot_src}'."
+                    f"Background curator proposed edge or status updates touching protected claim '{prot_src}'."
                 ),
                 operations=ops,
             )
@@ -1945,6 +2137,7 @@ def _update_and_save_state(
         state.last_session_turn_counts.update(stage_a.session_turn_counts)
         state.last_figure_mtimes.update(stage_a.observed_figure_mtimes)
         state.last_logic_hashes.update(stage_a.observed_logic_hashes)
+        state.last_note_sha256 = dict(stage_a.observed_note_sha256)
         state.last_run_ids = _dedupe_ordered([*state.last_run_ids, *stage_a.observed_run_ids])
         state.last_receipt_ids = _dedupe_ordered(
             [*state.last_receipt_ids, *stage_a.observed_receipt_ids]
@@ -1957,6 +2150,7 @@ def _update_and_save_state(
             [*state.last_receipt_ids, *(r.receipt_id for r in passing_receipts)]
         )
         state.last_figure_mtimes.update(_discover_workspace_figures(root))
+        state.last_note_sha256 = {n.path: n.sha256 for n in discover_lab_notes(root)}
 
     if evidence is not None and evidence.conventions_sha256 is not None:
         state.last_conventions_sha256 = evidence.conventions_sha256
@@ -1981,7 +2175,7 @@ class BackgroundKnowledgeCurator:
         acpira_generate: AcpiraGenerateFn | None = None,
         command_runner: CommandRunner | None = None,
         state_rel: str = DEFAULT_STATE_REL,
-        timeout_seconds: float = 45.0,
+        timeout_seconds: float = 120.0,
     ) -> None:
         self.project_root = Path(project_root)
         self.config = (
@@ -2074,6 +2268,7 @@ class BackgroundKnowledgeCurator:
             next_state.last_session_turn_counts.update(stage_a.session_turn_counts)
             next_state.last_figure_mtimes.update(stage_a.observed_figure_mtimes)
             next_state.last_logic_hashes.update(stage_a.observed_logic_hashes)
+            next_state.last_note_sha256 = dict(stage_a.observed_note_sha256)
             if stage_a.evidence.conventions_sha256 is not None:
                 next_state.last_conventions_sha256 = stage_a.evidence.conventions_sha256
             save_curator_state(next_state, self.state_path)

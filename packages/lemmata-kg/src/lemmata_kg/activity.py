@@ -764,11 +764,11 @@ def _load_active_slurm_activities(root: Path, now_iso: str) -> list[WorkActivity
         if state_low not in _ACTIVE_SLURM_STATES:
             continue
         raw_claims = job.get("claim_ids")
-        if not isinstance(raw_claims, list):
-            continue
-        claim_ids = _clean_claim_ids([str(c) for c in raw_claims])
-        if not claim_ids:
-            continue
+        claim_ids = (
+            _clean_claim_ids([str(c) for c in raw_claims])
+            if isinstance(raw_claims, list)
+            else []
+        )
         job_id = str(job.get("job_id") or "").strip()
         if not job_id:
             continue
@@ -992,8 +992,6 @@ def _load_active_local_run_activities(
     activities: list[WorkActivity] = []
     for card in _load_running_local_runs(root):
         claim_ids = _clean_claim_ids(card.claim_ids)
-        if not claim_ids:
-            continue
         summary = card.scientific_intent.strip()[:140]
         started_ts = card.started_at or now_iso
         updated_ts = started_ts
@@ -1154,6 +1152,7 @@ def list_active_work(
     workspace: Path | str,
     *,
     include_inactive: bool = False,
+    include_unlinked_compute: bool = False,
     running_ttl_s: float = _DEFAULT_RUNNING_TTL_S,
     waiting_ttl_s: float = _DEFAULT_WAITING_TTL_S,
     now: datetime | None = None,
@@ -1213,7 +1212,11 @@ def list_active_work(
         result = [
             item
             for item in result
-            if item.state in ACTIVE_STATES and len(item.claim_ids) > 0
+            if item.state in ACTIVE_STATES
+            and (
+                len(item.claim_ids) > 0
+                or (include_unlinked_compute and item.kind == "compute")
+            )
         ]
 
     def _sort_key(item: WorkActivity) -> tuple[int, float, str]:

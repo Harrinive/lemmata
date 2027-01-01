@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import importlib.util
 import json
 import os
@@ -1466,6 +1467,172 @@ class _RawArgsCommand(TyperCommand):
         return []
 
 
+@app.command("curate")
+def curate_cmd(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Workspace root directory."),
+    ] = Path("."),
+    detach: Annotated[
+        bool,
+        typer.Option(
+            "--async",
+            "--detach",
+            help="Spawn a non-blocking single-flight debounced background curation worker and exit immediately.",
+        ),
+    ] = False,
+    wait_debounce: Annotated[
+        bool,
+        typer.Option(
+            "--wait-debounce",
+            hidden=True,
+            help="Wait for the cross-process debounce deadline before running curation.",
+        ),
+    ] = False,
+    force: Annotated[
+        bool,
+        typer.Option(
+            "--force",
+            help="Run Stage-B extraction even when Stage-A detects no newly changed evidence.",
+        ),
+    ] = False,
+    backend: Annotated[
+        str | None,
+        typer.Option(
+            "--backend",
+            help="Override curator backend (auto|acpira|claude_cli|codex_cli|off).",
+        ),
+    ] = None,
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Override curator Stage-B model."),
+    ] = None,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Run incremental Background Knowledge Curation (Graph & Prose Mode) from Lab Notes, runs, and receipts."""
+    from lemmata_kg import run_debounced_curation_worker, trigger_async_curation
+
+    ws = workspace.expanduser().resolve()
+    if detach:
+        scheduled = trigger_async_curation(ws, reason="cli", allow_in_tests=True)
+        payload = {"workspace": str(ws), "scheduled": scheduled}
+        if json_out:
+            typer.echo(json.dumps(payload, indent=2))
+        else:
+            typer.echo(
+                f"Background curation scheduled for {ws}"
+                if scheduled
+                else f"Background curation skipped for {ws}"
+            )
+        raise typer.Exit(code=0)
+
+    report = run_debounced_curation_worker(
+        ws,
+        force=force,
+        wait_debounce=wait_debounce,
+        backend=backend,
+        model=model,
+    )
+    if report is None:
+        payload = {"workspace": str(ws), "skipped": True, "skip_reason": "locked_or_uninitialized"}
+        if json_out:
+            typer.echo(json.dumps(payload, indent=2))
+        else:
+            typer.echo("Curation skipped (uninitialized workspace or another worker is active).")
+        raise typer.Exit(code=0)
+
+    if json_out:
+        typer.echo(json.dumps(report.model_dump(mode="json"), indent=2))
+    elif report.skipped:
+        typer.echo(f"Curation skipped ({report.skip_reason or 'no_substantive_evidence'}).")
+    else:
+        typer.echo(
+            f"Curated ({report.backend_used}): "
+            f"+{len(report.created_claims)} claims, "
+            f"~{len(report.updated_claims)} updated, "
+            f"+{report.created_edges}/-{report.removed_edges} edges, "
+            f"{len(report.proposals_created)} proposals."
+        )
+
+
+@app.command("polish-figures")
+def polish_figures_cmd(
+    workspace: Annotated[
+        Path,
+        typer.Option("--workspace", "-w", help="Workspace root directory."),
+    ] = Path("."),
+    study: Annotated[
+        str | None,
+        typer.Option("--study", help="Optional study name or run_id to scope figure polishing."),
+    ] = None,
+    claim: Annotated[
+        str | None,
+        typer.Option("--claim", help="Optional claim ID to scope figure polishing."),
+    ] = None,
+    mode: Annotated[
+        str | None,
+        typer.Option(
+            "--mode",
+            help="Override figure_polish_mode (off|on_lint|always; defaults to config.yaml).",
+        ),
+    ] = None,
+    backend: Annotated[
+        str,
+        typer.Option("--backend", help="Agent backend for Visual-Polish Mode (claude|codex)."),
+    ] = "claude",
+    model: Annotated[
+        str | None,
+        typer.Option("--model", help="Optional model override for Visual-Polish Mode."),
+    ] = None,
+    dry_run: Annotated[
+        bool,
+        typer.Option("--dry-run", help="Inspect plot lints and targets without running an agent."),
+    ] = False,
+    json_out: Annotated[
+        bool,
+        typer.Option("--json", help="Emit machine-readable JSON output."),
+    ] = False,
+) -> None:
+    """Run Visual-Polish Mode (`Figure Presenter`) strictly via `--plot-only` against immutable saved data."""
+    from lemmata_kg import run_figure_presenter
+
+    eff_mode = None
+    if mode is not None:
+        cleaned_mode = mode.strip().lower()
+        if cleaned_mode not in {"off", "on_lint", "always"}:
+            raise typer.BadParameter("Expected --mode in {off, on_lint, always}.")
+        eff_mode = cleaned_mode
+    eff_backend = _parse_agent_backend(backend)
+    ws = workspace.expanduser().resolve()
+    result = run_figure_presenter(
+        ws,
+        mode=eff_mode,  # type: ignore[arg-type]
+        study_id=study,
+        claim_id=claim,
+        backend=eff_backend,
+        model=model,
+        dry_run=dry_run,
+    )
+    if json_out:
+        typer.echo(json.dumps(result.model_dump(mode="json"), indent=2))
+    elif not result.immutability_ok:
+        typer.echo(f"Data-immutability violation: {'; '.join(result.violations)}", err=True)
+        raise typer.Exit(code=2)
+    elif not result.ran:
+        typer.echo(
+            f"Figure polish skipped ({result.skip_reason}; mode={result.mode}, "
+            f"findings={len(result.findings_before)})."
+        )
+    else:
+        typer.echo(
+            f"Polished {len(result.target_figures)} figure(s) "
+            f"(lint findings: {len(result.findings_before)} -> {len(result.findings_after)})."
+        )
+
+
 @app.command(
     "track",
     cls=_RawArgsCommand,
@@ -1508,10 +1675,16 @@ def hook_before_edit_cmd(ctx: typer.Context) -> None:
     add_help_option=False,
 )
 def hook_after_turn_cmd(ctx: typer.Context) -> None:
-    """Run the Stage-0 afterTurn convention-drift and JSON/CSV NaN/Inf checker."""
+    """Run the Stage-0 afterTurn convention-drift checker and trigger non-blocking milestone curation."""
     from lemmata_core.hooks.check_conventions import main as hook_main
 
-    raise typer.Exit(code=int(hook_main(list(ctx.args))))
+    code = int(hook_main(list(ctx.args)))
+    if code == 0:
+        with contextlib.suppress(Exception):
+            from lemmata_kg import trigger_async_curation
+
+            trigger_async_curation(Path.cwd(), reason="after_turn")
+    raise typer.Exit(code=code)
 
 
 @hook_app.command(

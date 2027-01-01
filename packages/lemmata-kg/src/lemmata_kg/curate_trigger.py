@@ -1,0 +1,233 @@
+"""Cross-host single-flight debounced curation trigger and worker (ADR 0009 W3)."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+from lemmata_core.config import (
+    LOCAL_STATE_DIR,
+    is_initialized_workspace,
+    load_lemmata_config,
+    workspace_config_path,
+)
+from lemmata_core.telemetry import emit_trace
+
+from lemmata_kg.curator import BackgroundKnowledgeCurator, CurationReport
+from lemmata_kg.markdown_store import _atomic_write_text
+
+try:
+    import fcntl
+except ImportError:  # pragma: no cover - non-POSIX fallback
+    fcntl = None  # type: ignore[assignment]
+
+_WORKER_LOCK_REL = f"{LOCAL_STATE_DIR}/curator_worker.lock"
+_DEBOUNCE_REL = f"{LOCAL_STATE_DIR}/curator_debounce.json"
+_DISABLE_ENV = "LEMMATA_DISABLE_AUTO_CURATE"
+
+
+def _utc_now_iso() -> str:
+    return datetime.now(UTC).isoformat(timespec="seconds")
+
+
+def _worker_lock_path(root: Path) -> Path:
+    return root / _WORKER_LOCK_REL
+
+
+def _debounce_path(root: Path) -> Path:
+    return root / _DEBOUNCE_REL
+
+
+def _is_worker_lock_held(root: Path) -> bool:
+    if fcntl is None:
+        return False
+    lock_path = _worker_lock_path(root)
+    if not lock_path.exists():
+        return False
+    try:
+        with lock_path.open("a+", encoding="utf-8") as fh:
+            try:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                return True
+            else:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+                return False
+    except OSError:
+        return False
+
+
+def _write_debounce_deadline(root: Path, *, due_epoch: float, reason: str) -> None:
+    payload = {
+        "schema_version": 1,
+        "due_epoch": round(float(due_epoch), 3),
+        "reason": reason,
+        "updated_at": _utc_now_iso(),
+    }
+    _atomic_write_text(_debounce_path(root), json.dumps(payload, indent=2) + "\n")
+
+
+def _read_debounce_due_epoch(root: Path) -> float | None:
+    path = _debounce_path(root)
+    if not path.is_file():
+        return None
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    val = raw.get("due_epoch") if isinstance(raw, dict) else None
+    if isinstance(val, (int, float)) and not isinstance(val, bool):
+        return float(val)
+    return None
+
+
+def _default_spawn_detached(cmd: list[str], cwd: Path) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        cmd,
+        cwd=str(cwd),
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+        close_fds=True,
+    )
+
+
+def trigger_async_curation(
+    workspace: Path | str,
+    *,
+    reason: str = "milestone",
+    debounce_seconds: float | None = None,
+    allow_in_tests: bool = False,
+    spawner: Callable[[list[str], Path], Any] | None = None,
+) -> bool:
+    """Schedule a non-blocking, single-flight debounced background curation pass.
+
+    Returns True if a background curation pass was scheduled or coalesced into an active worker.
+    Returns False if skipped (disabled, uninitialized workspace, backend=='off', or test guard).
+    """
+    if os.environ.get(_DISABLE_ENV, "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST") and not allow_in_tests:
+        return False
+
+    root = Path(workspace).expanduser().resolve()
+    if not is_initialized_workspace(root):
+        return False
+
+    try:
+        cfg = load_lemmata_config(workspace_config_path(root)).curator
+    except Exception:
+        return False
+
+    if cfg.backend == "off" or not cfg.trigger_on_milestones:
+        return False
+
+    delay = max(0.0, float(cfg.debounce_seconds if debounce_seconds is None else debounce_seconds))
+    _write_debounce_deadline(root, due_epoch=time.time() + delay, reason=reason)
+
+    if _is_worker_lock_held(root):
+        return True
+
+    cmd = [
+        sys.executable,
+        "-m",
+        "lemmata_cli.main",
+        "curate",
+        "--workspace",
+        str(root),
+        "--wait-debounce",
+    ]
+    spawn_fn = spawner or _default_spawn_detached
+    try:
+        spawn_fn(cmd, root)
+        return True
+    except Exception:
+        return False
+
+
+def run_debounced_curation_worker(
+    workspace: Path | str,
+    *,
+    force: bool = False,
+    wait_debounce: bool = False,
+    backend: str | None = None,
+    model: str | None = None,
+    max_wait_seconds: float = 60.0,
+    curator_factory: Callable[[Path], BackgroundKnowledgeCurator] | None = None,
+) -> CurationReport | None:
+    """Run one single-flight background curation pass (coalescing concurrent triggers)."""
+    root = Path(workspace).expanduser().resolve()
+    if not is_initialized_workspace(root):
+        return None
+
+    lock_path = _worker_lock_path(root)
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    lock_fh = lock_path.open("a+", encoding="utf-8")
+    locked = False
+    try:
+        if fcntl is not None:
+            try:
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+            except BlockingIOError:
+                return None
+
+        if wait_debounce:
+            started_wait = time.monotonic()
+            while True:
+                due = _read_debounce_due_epoch(root)
+                if due is None:
+                    break
+                remaining = due - time.time()
+                if remaining <= 0.0:
+                    break
+                if (time.monotonic() - started_wait) >= max_wait_seconds:
+                    break
+                time.sleep(min(0.25, remaining))
+
+        t0 = time.perf_counter()
+        if curator_factory is not None:
+            curator = curator_factory(root)
+        else:
+            cfg = load_lemmata_config(workspace_config_path(root)).curator
+            updates: dict[str, Any] = {}
+            if backend:
+                updates["backend"] = backend
+            if model:
+                updates["model"] = model
+            eff_cfg = cfg.model_copy(update=updates) if updates else cfg
+            curator = BackgroundKnowledgeCurator(root, config=eff_cfg)
+
+        report = curator.curate(force=force)
+        emit_trace(
+            "curator",
+            "curator.cli_pass",
+            "skipped" if report.skipped else "ok",
+            duration_ms=(time.perf_counter() - t0) * 1000.0,
+            workspace=str(root),
+            detail={
+                "created_claims": len(report.created_claims),
+                "updated_claims": len(report.updated_claims),
+                "created_edges": report.created_edges,
+                "removed_edges": report.removed_edges,
+                "proposals_created": len(report.proposals_created),
+                "skip_reason": report.skip_reason,
+                "backend": report.backend_used,
+            },
+        )
+        return report
+    finally:
+        if locked and fcntl is not None:
+            with contextlib.suppress(OSError):
+                fcntl.flock(lock_fh.fileno(), fcntl.LOCK_UN)
+        with contextlib.suppress(OSError):
+            lock_fh.close()

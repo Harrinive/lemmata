@@ -1,6 +1,6 @@
 # 0006: Consolidate workspace layout under `lemmata/` and `.lemmata/` and move hooks to CLI
 
-- **Status:** Accepted
+- **Status:** Accepted (extended with tracked `lemmata/notes/` Lab Notes by [0009](0009-agent-workflow-role-separation-and-prompt-design.md))
 - **Date:** `2026-12-28`
 
 ## Context

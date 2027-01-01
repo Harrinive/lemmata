@@ -909,6 +909,20 @@ def _progress_snapshot(state: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _maybe_trigger_milestone_curation(ws: Path) -> bool:
+    """Best-effort non-blocking trigger for standalone milestone curation on tracked run exit."""
+    if os.environ.get("LEMMATA_DISABLE_AUTO_CURATE", "").strip().lower() in {"1", "true", "yes"}:
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        return False
+    try:
+        from lemmata_kg import trigger_async_curation
+
+        return bool(trigger_async_curation(ws, reason="track_run_complete"))
+    except Exception:
+        return False
+
+
 def run_tracked(
     run_id: str | None,
     cmd: list[str],
@@ -922,6 +936,7 @@ def run_tracked(
     params: dict[str, Any] | None = None,
     scientific_intent: str = "",
     auto_register: bool | None = None,
+    trigger_curate: bool = True,
 ) -> int:
     """Execute `cmd` while tracking live progress and auto-completing the `RunCard` on exit.
 
@@ -1192,6 +1207,8 @@ def run_tracked(
                         current["status"] = "failed"
                         current["overall_health"] = "fail"
                     _persist_runcard(ws, current)
+                    if rc == 0 and trigger_curate:
+                        _maybe_trigger_milestone_curation(ws)
     finally:
         for sig, handler in previous_handlers.items():
             signal.signal(sig, handler)
@@ -1246,6 +1263,11 @@ def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
         default="",
         help="Optional short scientific intent (defaults to script module docstring)",
     )
+    parser.add_argument(
+        "--no-curate",
+        action="store_true",
+        help="Skip triggering background milestone curation when this run finishes",
+    )
     if include_command:
         parser.add_argument(
             "command",
@@ -1281,6 +1303,7 @@ def main(argv: list[str] | None = None) -> int:
             name=args.name,
             params=params or None,
             scientific_intent=args.scientific_intent or "",
+            trigger_curate=not bool(args.no_curate),
         )
         return 128 - rc if rc < 0 else rc
     except ValueError as exc:

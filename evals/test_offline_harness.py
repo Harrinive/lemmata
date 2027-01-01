@@ -735,7 +735,7 @@ def test_h3_curator_scheduler_non_blocking_under_50ms_and_debounced(tmp_path: Pa
 
 
 def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() -> None:
-    """Verify closed-loop prompt guidance covers read-before-work, soft fence, and stays lean."""
+    """Verify role-scoped prompt guidance stays readable, bounded, and preserves zero-plumbing voice."""
     skill_text = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "SKILL.md").read_text(
         encoding="utf-8"
     )
@@ -745,24 +745,43 @@ def test_h5_closed_loop_prompts_stay_within_budget_and_preserve_zero_plumbing() 
     corpus_text = (REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "corpus.md").read_text(
         encoding="utf-8"
     )
-    combined = skill_text + ctx_text
-    # Tightened lean budget after Tiers 1-3 deduplication (<= 6,500 chars)
-    assert len(combined) <= 6_500, f"Combined prompt size grew too large: {len(combined)} chars"
+    figure_text = (
+        REPO_ROOT / "plugins" / "lemmata" / "skills" / "lemmata" / "figure-polish.md"
+    ).read_text(encoding="utf-8")
+    combined = skill_text + "\n" + ctx_text
+    assert len(combined) <= 5_200, f"Combined Researcher + skill size grew too large: {len(combined)} chars"
     for required_phrase in (
         "query_knowledge",
-        "Turn-1 context",
         "context packets",
         "expected_event_seq",
         "BACKTRACKS.md",
+        "lemmata/notes/",
         "record_claims",
         "safe_cleanup",
         "structural_warnings",
         "corpus.md",
-        "Physics prose, equations, units, tolerances, figures only",
+        "figure-polish.md",
+        "pure physics prose, equations, units, tolerances, and figures",
     ):
         assert required_phrase in combined, f"Missing required prompt guidance: {required_phrase!r}"
-    assert re.search(r"skip\b[^\n]*`?archive/`?,\s*`?obsolete/`?", combined), (
-        "Missing required prompt guidance to skip archive/ and obsolete/"
-    )
     for corpus_phrase in ("`core`", "`supporting`", "`archived`"):
         assert corpus_phrase in corpus_text, f"Missing required corpus guidance: {corpus_phrase!r}"
+    assert "--plot-only" in figure_text and "twinx" in figure_text
+
+
+def test_h1_zero_jargon_allows_tracked_artifact_links_but_blocks_plumbing() -> None:
+    from evals.run_live_evals import _check_zero_jargon
+
+    clean_reply = (
+        "At 7.25 GHz the static mixing stays below 8.5%. "
+        "[Detailed derivation](lemmata/notes/readout.md) and "
+        "[operating window](lemmata/claims/WIN-01.md)."
+    )
+    ok, hits = _check_zero_jargon(clean_reply)
+    assert ok is True and hits == []
+
+    leaky_reply = "I updated [state](.lemmata/events.jsonl) via lemmata track and record_claims."
+    bad_ok, bad_hits = _check_zero_jargon(leaky_reply)
+    assert bad_ok is False
+    assert any("lemmata" in h.lower() for h in bad_hits)
+    assert ".lemmata/" in bad_hits

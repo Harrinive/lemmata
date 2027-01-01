@@ -15,6 +15,7 @@ CONFIG_REL = "lemmata/config.yaml"
 CONVENTIONS_REL = "lemmata/conventions.yaml"
 BACKTRACKS_REL = "lemmata/BACKTRACKS.md"
 CLAIMS_REL = "lemmata/claims"
+NOTES_REL = "lemmata/notes"
 LENSES_REL = "lemmata/lenses"
 TRACKED_RECEIPTS_REL = "lemmata/receipts"
 VIEWS_REL = "lemmata/views"
@@ -44,6 +45,7 @@ def is_initialized_workspace(root: Path | str) -> bool:
         (ws / CONFIG_REL).is_file()
         or (ws / CONVENTIONS_REL).is_file()
         or (ws / CLAIMS_REL).is_dir()
+        or (ws / NOTES_REL).is_dir()
         or (ws / BACKTRACKS_REL).is_file()
         or (ws / RUNS_JSONL_REL).is_file()
         or (ws / FIGURES_JSONL_REL).is_file()
@@ -98,6 +100,7 @@ class LayoutPaths(BaseModel):
     conventions_file: str = CONVENTIONS_REL
     knowledge_dir: str = LEMMATA_DIR
     claims_dir: str = CLAIMS_REL
+    notes_dir: str = NOTES_REL
     lenses_dir: str = LENSES_REL
     receipts_dir: str = TRACKED_RECEIPTS_REL
     local_receipts_dir: str = LOCAL_RECEIPTS_REL
@@ -119,6 +122,7 @@ class LayoutPaths(BaseModel):
             "conventions_file",
             "knowledge_dir",
             "claims_dir",
+            "notes_dir",
             "lenses_dir",
             "receipts_dir",
             "local_receipts_dir",
@@ -141,11 +145,15 @@ class LayoutPaths(BaseModel):
 
 
 class CuratorConfig(BaseModel):
-    """Settings for the non-blocking background Knowledge Curator."""
+    """Settings for the non-blocking background Knowledge Curator and Figure Presenter."""
 
     backend: Literal["auto", "acpira", "claude_cli", "codex_cli", "off"] = "auto"
     debounce_seconds: float = 12.0
     model: str | None = None
+    reasoning_effort: Literal["low", "medium", "high"] = "medium"
+    max_output_tokens: int = 8192
+    trigger_on_milestones: bool = True
+    figure_polish_mode: Literal["off", "on_lint", "always"] = "always"
 
 
 class LemmataConfig(BaseModel):

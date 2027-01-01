@@ -26,7 +26,7 @@ from collections import defaultdict, deque
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
 
 import yaml
 from lemmata_core.backtracks import load_backtracks
@@ -544,6 +544,7 @@ class GraphStructureAudit(BaseModel):
     figure_source_without_image_ids: list[str] = Field(default_factory=list)
     figure_source_suggestions: dict[str, str] = Field(default_factory=dict)
     uncaptioned_figure_claim_ids: list[str] = Field(default_factory=list)
+    plot_lint_warnings: list[dict[str, Any]] = Field(default_factory=list)
     attached_figure_claim_count: int = 0
     unillustrated_workspace_figures: bool = False
     epistemic_tension_ids: list[str] = Field(default_factory=list)
@@ -2651,6 +2652,41 @@ def analyze_knowledge_graph(
     figure_source_without_image_ids = sorted(figure_source_suggestions)
     uncaptioned_figure_claim_ids.sort()
 
+    # Deterministic plot linting across active claim figures and referenced plotting scripts
+    plot_lint_warnings: list[dict[str, Any]] = []
+    try:
+        from lemmata_verify.plot_lint import lint_workspace_figures
+
+        claim_fig_map: dict[str, list[str]] = {}
+        claim_scripts: list[str] = []
+        for node in active_nodes:
+            n_figs: list[str] = []
+            for art in node.artifacts:
+                if not art.file:
+                    continue
+                rel = resolve_workspace_file(root, art.file)
+                if rel is None:
+                    continue
+                suf = Path(rel).suffix.lower()
+                if suf in {".png", ".svg", ".jpg", ".jpeg", ".webp", ".pdf"}:
+                    if rel not in n_figs:
+                        n_figs.append(rel)
+                elif suf == ".py" and rel not in claim_scripts:
+                    claim_scripts.append(rel)
+            if n_figs:
+                claim_fig_map[node.id] = n_figs
+        if claim_fig_map or claim_scripts:
+            plot_lint_warnings = [
+                hit.model_dump(mode="json")
+                for hit in lint_workspace_figures(
+                    root,
+                    source_files=claim_scripts,
+                    claim_figure_map=claim_fig_map,
+                )
+            ]
+    except Exception:
+        plot_lint_warnings = []
+
     # Epistemic tension: stale/refuted/quarantined nodes or proposed claim-like nodes inside core cones
     core_cone_ids: set[str] = set()
     for cid in core_spine_ids:
@@ -2988,6 +3024,7 @@ def analyze_knowledge_graph(
         figure_source_without_image_ids=figure_source_without_image_ids,
         figure_source_suggestions=figure_source_suggestions,
         uncaptioned_figure_claim_ids=uncaptioned_figure_claim_ids,
+        plot_lint_warnings=plot_lint_warnings,
         attached_figure_claim_count=attached_figure_claim_count,
         unillustrated_workspace_figures=unillustrated_workspace_figures,
         epistemic_tension_ids=epistemic_tension_ids,

@@ -1131,7 +1131,7 @@ class _KnowledgeMixin(_ServiceBase):
         )
         active_work = [
             serialize_activity_with_progress(self.workspace, item)
-            for item in list_active_work(self.workspace)
+            for item in list_active_work(self.workspace, include_unlinked_compute=True)
         ]
         history_path = self.workspace / ".lemmata" / "change_history.json"
         if history_path.is_file():

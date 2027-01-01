@@ -11,7 +11,7 @@ Operational, CLI, MCP, workspace, and customization reference for Lemmata `0.8.1
 | 9+1 `lemmata-mcp` tools (9 local + conditional `cluster_jobs`) and full CLI | Included | Included |
 | Full Lemmata Workbench (VS Code extension or `lemmata view`) | Included | Included |
 | Automatic hooks (`lemmata/BACKTRACKS.md`, binary guard, `NaN` and convention checks) | Automatic via `plugins/lemmata/run_hook.py` (`beforeEdit`, `afterTurn`) and plugin runtime | Wire `lemmata hook` commands manually or call `lemmata-mcp` tools |
-| Background Knowledge Curator and automatic Slurm plot pull-back | Automatic after turns and 2-minute poll | On demand via MCP or `lemmata step` / `lemmata run` |
+| Background Knowledge Curator and automatic Slurm plot pull-back | Automatic after turns, on run/receipt/Lab-Note milestones, and 2-minute poll | Automatic single-flight debounced `lemmata curate --async` on `lemmata track` / `lemmata hook after-turn` / `lemmata step`, or explicit `lemmata curate` / `lemmata polish-figures` |
 | Structured `@` mentions (`claims`, `studies`, `figures`), active-session quotes, and cross-check triggers | Live `@` autocomplete, composer attachment routing, and `acpira.crosscheck` (`acpira.verify` alias) | Clipboard quote or prompt copy |
 | Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 compact 320 px sidebar tabs (`Compute`, `Knowledge`) with `Draft` and `Accepted` filters, and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
 
@@ -78,7 +78,7 @@ When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `
 
 `lemmata init` separates Git-tracked project state from gitignored machine-local state across two top-level directories. It never creates or modifies user-owned `AGENTS.md`, `.agents/hooks.json`, or a vendored `hooks/` folder.
 
-- **Tracked project state (`lemmata/`).** Stores `lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`.
+- **Tracked project state (`lemmata/`).** Stores `lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/notes/*.md` (Researcher Lab Notes per [ADR 0009](decisions/0009-agent-workflow-role-separation-and-prompt-design.md)), `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`.
 - **Gitignored local state (`.lemmata/`).** Stores rebuildable databases and disposable runtime files, including `runs.sqlite`, `kg.sqlite`, `events.jsonl`, `crosschecks.json`, `change_history.json`, `kg_curator_state.json`, `proposals/`, `receipts/`, `rendered_figures/`, `progress/`, `run-metrics/`, `run-stdout/`, `thumbs/`, `trash/`, advisory locks, and activity or session files.
 - **Verification receipt lifecycle.** `verify_physics` writes every check attempt, passing or failing, to gitignored `.lemmata/receipts/`. Attaching a passing, tamper-valid receipt to a claim promotes a copy into tracked `lemmata/receipts/`. `load_workspace_receipts()` reads both directories so newer local failures still block older tracked passes while fresh Git clones retain claim verification evidence.
 - **Canonical claim status, cross-checks, and derived staleness.** Claims use canonical `draft` (`Draft`) and `accepted` (`Accepted`) statuses, while legacy `working`, `proposed`, and `verified` YAML values remain accepted as boundary aliases. Open `question` cards hold planned or running sweeps before promotion to `numeric` or `analytic`. Revision-pinned `ClaimCrosscheck` records live in `.lemmata/crosschecks.json` with `clean` or `discrepancy` outcomes orthogonal to claim status, bound to claim and upstream context revision digests. Downstream staleness (`fresh`, `direct`, `indirect` with `waiting_on` and severity tiers) is computed dynamically at 1 hop without rewriting untouched claim Markdown files.
@@ -89,7 +89,9 @@ When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `
 | Command | Purpose |
 |---|---|
 | `lemmata init <dir>` | Create a physics project (`pyproject.toml`, `.gitignore`, `lemmata/`, `.lemmata/`, `runs/`, `notebooks/`) without creating or modifying `AGENTS.md`, `.agents/hooks.json`, or `hooks/` |
-| `lemmata track [--study name] [--claim ID] -- <cmd>` | Wrap a local simulation script with live progress in `.lemmata/progress/`, artifact discovery, `METRICS_JSON:` capture, and `RunCard` logging |
+| `lemmata track [--study name] [--claim ID] [--no-curate] -- <cmd>` | Wrap a local simulation script with live progress in `.lemmata/progress/`, artifact discovery, `METRICS_JSON:` capture, `RunCard` logging, and optional milestone curation |
+| `lemmata curate [--async] [--force] [--json]` | Run Graph & Prose Knowledge Curation from `lemmata/notes/`, runs, and receipts (with cross-process single-flight debounce when `--async`) |
+| `lemmata polish-figures [--study S] [--claim C] [--mode off\|on_lint\|always]` | Run Visual-Polish Mode (`Figure Presenter`) strictly via `--plot-only` against immutable saved datasets, guarded by SHA-256 data-immutability verification |
 | `lemmata hook <subcmd>` | Run packaged stdlib safety hooks (`before-prompt`, `before-edit`, `after-turn`, `guard-binaries`, `check-conventions`) |
 | `lemmata publish init [dir]` | Add opt-in `calkit.yaml`, `paper/main.tex`, and `paper/figs/` |
 | `lemmata kg recover [--inspect]` | Inspect or resume an interrupted prepared claim batch in the workspace |
@@ -214,7 +216,8 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 ├── templates/                  # Project starter templates (`config.yaml`, `conventions.yaml`, `BACKTRACKS.md`, LaTeX, Marimo)
 ├── scripts/                    # Installers, bundle builder, `h5grove`, doc screenshot generator, release gate
 ├── upstream/                   # Upstream Repo Radar registry, health dashboard, and swap playbooks
-├── demos-and-benchmarks/       # Completed superconducting-transmon demo workspace
+├── demos/                      # Completed superconducting-transmon demo workspace
+├── benchmarks/                 # External physics benchmark A/B adapters, manifests, and sanitized scorecards
 ├── docs/assets/                # Dark and light VS Code screenshots, diagrams, and animated GIF tours
 ├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0009)
 ├── docs/canons/                # Immutable UI/UX, backend harness, agent workflow, and Knowledge Map canons

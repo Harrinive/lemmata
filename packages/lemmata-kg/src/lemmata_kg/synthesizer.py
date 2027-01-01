@@ -495,7 +495,7 @@ def _find_repo_root() -> Path | None:
 
 
 def load_workbench_system_context(repo_root: Path | None = None) -> str:
-    """Load the upgraded `physics_context.md` + `SKILL.md` organizer system context."""
+    """Load the role-scoped `physics_context.md`, `SKILL.md`, and `corpus.md` organizer context."""
     root = repo_root or _find_repo_root()
     if root is None:
         return ""
@@ -503,6 +503,7 @@ def load_workbench_system_context(repo_root: Path | None = None) -> str:
     for rel in (
         "plugins/lemmata/prompts/physics_context.md",
         "plugins/lemmata/skills/lemmata/SKILL.md",
+        "plugins/lemmata/skills/lemmata/corpus.md",
     ):
         p = root / rel
         if p.is_file():
