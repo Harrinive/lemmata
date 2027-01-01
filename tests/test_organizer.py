@@ -2715,3 +2715,36 @@ def test_corpus_family_coverage_does_not_leak_across_sibling_script_families(tmp
     # Citing an excluded figure_bundle sibling inside notebooks/ must NOT mark notebooks/simulation covered
     assert any(f.startswith("notebooks/") for f in audit.uncovered_families)
 
+    # Citing a nested subdirectory belonging to a family (scanned subdir or data-only subdir) DOES cover it
+    analysis = tmp_path / "analysis"
+    (analysis / "nested").mkdir(parents=True)
+    (analysis / "outputs").mkdir(parents=True)
+    (analysis / "main.tex").write_text("\\section{Intro}\n", encoding="utf-8")
+    (analysis / "nested" / "sub.md").write_text("# Sub\n", encoding="utf-8")
+    (analysis / "outputs" / "res.npz").write_bytes(b"npz")
+    eng.upsert_node(
+        ClaimNode(
+            id="C-ANA-SUB",
+            kind=ClaimKind.ANALYTIC,
+            title="Nested analysis note",
+            statement="Summarizes nested analysis.",
+            artifacts=[ArtifactRef(file="analysis/nested")],
+        ),
+        actor="user",
+    )
+    audit_nested = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert "analysis" in audit_nested.covered_families
+
+    eng.upsert_node(
+        ClaimNode(
+            id="C-ANA-SUB",
+            kind=ClaimKind.ANALYTIC,
+            title="Analysis output data",
+            statement="Summarizes outputs directory.",
+            artifacts=[ArtifactRef(file="analysis/outputs")],
+        ),
+        actor="user",
+    )
+    audit_outputs = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert "analysis" in audit_outputs.covered_families
+

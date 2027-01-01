@@ -68,7 +68,9 @@ _RECEIVER_PLOTTING_ATTRS = frozenset(
         "legend",
     }
 )
-_PLOT_RECEIVER_RE = re.compile(r"^(?:plt|sns|go|px|fig\d*|figure\d*|ax\d*|axes\d*|axs\d*)$")
+_PLOT_RECEIVER_RE = re.compile(
+    r"^(?:plt|sns|go|px|(?:fig|figure|ax|axes|axs)(?:_[A-Za-z0-9_]+|\d*))$"
+)
 
 
 def _extract_receiver_name(expr: ast.AST) -> str | None:

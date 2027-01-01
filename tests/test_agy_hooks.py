@@ -569,6 +569,25 @@ def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
         {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 4}
     ) == {}
 
+    # 1c. Firing bucket 18 at elapsed >= 1800s also suppresses an immediate back-to-back late checkpoint
+    proj_b18 = tmp_path / "ws_b18"
+    init_physics_project(proj_b18)
+    art_b18 = tmp_path / "art_b18"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b18), "conversationId": "c_b18", "artifactDirectoryPath": str(art_b18), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 2900.0)
+    r_late18 = mod.handle_pre_invocation(
+        {"cwd": str(proj_b18), "conversationId": "c_b18", "artifactDirectoryPath": str(art_b18), "invocationNum": 2}
+    )
+    assert "Milestone checkpoint:" in r_late18["injectSteps"][0]["systemMessage"]["systemMessage"]
+    (proj_b18 / "lemmata" / "notes" / "s1.md").write_text("# Note\n", encoding="utf-8")
+    monkeypatch.setattr(mod.time, "time", lambda: 2905.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b18), "conversationId": "c_b18", "artifactDirectoryPath": str(art_b18), "invocationNum": 3}
+    ) == {}
+
     # 2. Non-blocking _state_lock yields False on contention timeout so hook fails open safely
     state_path = tmp_path / "lock_dir" / "state.json"
     state_path.parent.mkdir(parents=True)

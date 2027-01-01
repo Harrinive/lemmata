@@ -405,8 +405,6 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
 
         if hit_high and MILESTONE_BUCKETS[1] not in fired and not has_notes:
             bucket = MILESTONE_BUCKETS[1]
-            if elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]:
-                conv_state["late_checkpoint_fired"] = True
         elif hit_low and MILESTONE_BUCKETS[0] not in fired and not has_notes:
             bucket = MILESTONE_BUCKETS[0]
         elif (
@@ -427,6 +425,8 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
                 if b <= bucket:
                     fired.add(b)
             conv_state["fired"] = sorted(fired)
+            if elapsed >= MILESTONE_WALL_SECONDS[MILESTONE_BUCKETS[1]]:
+                conv_state["late_checkpoint_fired"] = True
         _save_conv_state(state_path, conv_id, conv_state)
 
     extras: list[str] = []

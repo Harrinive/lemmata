@@ -2822,10 +2822,33 @@ def analyze_knowledge_graph(
                 is_dir_art = (root / checked).is_dir()
                 if is_dir_art:
                     checked_dir = checked.rstrip("/")
+                    if not checked_dir or checked_dir == ".":
+                        continue
+                    dir_prefix = checked_dir + "/"
+                    matched_inside = False
                     for dprefix, fids in dir_to_families.items():
-                        if dprefix == checked_dir or dprefix.startswith(checked_dir + "/"):
+                        if dprefix == checked_dir or dprefix.startswith(dir_prefix):
+                            matched_inside = True
                             for fid in fids:
                                 fam_claims[fid].add(node.id)
+                    for fpath, fids in file_to_families.items():
+                        if fpath.startswith(dir_prefix):
+                            matched_inside = True
+                            for fid in fids:
+                                fam_claims[fid].add(node.id)
+                    if not matched_inside and not any(
+                        fpath.startswith(dir_prefix) for fpath in all_scanned_files
+                    ):
+                        enclosing = [
+                            dprefix
+                            for dprefix in dir_to_families
+                            if checked_dir.startswith(dprefix + "/")
+                        ]
+                        if enclosing:
+                            most_specific = max(enclosing, key=len)
+                            if subtree_family_counts.get(most_specific, 0) == 1:
+                                for fid in dir_to_families[most_specific]:
+                                    fam_claims[fid].add(node.id)
                 elif not direct_fids and checked not in all_scanned_files:
                     enclosing = [
                         dprefix
