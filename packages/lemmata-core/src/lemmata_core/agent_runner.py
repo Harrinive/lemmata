@@ -1,4 +1,4 @@
-"""Unified headless CLI agent runner (`claude` and `codex`) and stream-JSON parser."""
+"""Unified headless CLI agent runner (`claude`, `codex`, and `agy`) and stream-JSON parser."""
 
 from __future__ import annotations
 
@@ -16,8 +16,9 @@ from pathlib import Path
 from types import FrameType
 from typing import Any, Literal, Protocol
 
-AgentBackend = Literal["claude", "codex"]
+AgentBackend = Literal["claude", "codex", "agy"]
 _DEFAULT_CODEX_MODEL = os.environ.get("LEMMATA_CODEX_MODEL", "").strip()
+_DEFAULT_AGY_MODEL = os.environ.get("LEMMATA_AGY_MODEL", "gemini-4-neon-high").strip()
 
 
 @dataclass(frozen=True)
@@ -129,16 +130,43 @@ def build_agent_command(
         argv.append(full_prompt)
         return argv
 
+    if backend == "agy":
+        effective_model = (
+            _DEFAULT_AGY_MODEL if model in ("sonnet", "haiku", "opus", "") else model
+        )
+        full_prompt = f"{system_context}\n\n---\n\n{prompt}" if system_context else prompt
+        argv = [
+            "agy",
+            "-p",
+            full_prompt,
+            "--model",
+            effective_model,
+            "--output-format",
+            "stream-json",
+            "--no-server",
+        ]
+        if allow_unsafe_bypass:
+            argv.append("--dangerously-skip-permissions")
+        elif sandbox == "read-only":
+            argv.extend(["--mode", "plan"])
+        else:
+            argv.extend(["--mode", "auto"])
+        if reasoning_effort and not effective_model.endswith(("-low", "-medium", "-high", "-xhigh")):
+            argv.extend(["--effort", reasoning_effort])
+        return argv
+
     raise ValueError(f"Unsupported backend: {backend!r}")
 
 
 def build_structured_json_command(
     backend: AgentBackend,
     *,
+    prompt: str | None = None,
     schema_json: str | None = None,
     schema_path: Path | None = None,
     model: str | None = None,
     effort: str = "medium",
+    timeout_s: float | None = None,
 ) -> list[str]:
     """Build a tool-disabled structured JSON extraction CLI invocation."""
     if backend == "claude":
@@ -180,6 +208,29 @@ def build_structured_json_command(
         if model:
             argv.extend(["-m", model])
         argv.append("-")
+        return argv
+    if backend == "agy":
+        effective_model = model or _DEFAULT_AGY_MODEL
+        if effort in ("low", "medium") and effective_model == "gemini-4-neon-high":
+            effective_model = f"gemini-4-neon-{effort}"
+        argv = [
+            "agy",
+            "-p",
+            prompt or "",
+            "--model",
+            effective_model,
+            "--output-format",
+            "json",
+            "--json-schema",
+            str(schema_path),
+            "--disable-slash-commands",
+            "--dangerously-skip-permissions",
+            "--no-server",
+        ]
+        if effort and not effective_model.endswith(("-low", "-medium", "-high", "-xhigh")):
+            argv.extend(["--effort", effort])
+        if timeout_s is not None and timeout_s > 0:
+            argv.extend(["--print-timeout", f"{max(10, int(timeout_s))}s"])
         return argv
     raise ValueError(f"Unsupported backend: {backend!r}")
 
@@ -388,6 +439,27 @@ def parse_agent_stream_json(raw_jsonl: str) -> tuple[str, list[dict[str, Any]]]:
                 tc_ref["is_error"] = is_err
         elif ev_type == "result" and ev.get("result") and not assistant_chunks:
             assistant_chunks.append(str(ev["result"]))
+        elif str(ev.get("event") or "") == "result" and isinstance(ev.get("result"), dict):
+            resp = ev["result"].get("response")
+            if isinstance(resp, str) and resp.strip() and not assistant_chunks:
+                assistant_chunks.append(resp)
+        elif str(ev.get("event") or "") == "step_update" and isinstance(ev.get("step_update"), dict):
+            su = ev["step_update"]
+            if str(su.get("step_type") or "") == "agent_response" and su.get("text_delta"):
+                pass  # Final complete text is emitted in the `result` event.
+            elif (
+                str(su.get("step_type") or "") not in ("", "user_input", "agent_response", "thinking")
+                and su.get("state") in ("DONE", "ERROR", "FAILED")
+            ):
+                tool_calls.append(
+                    {
+                        "id": f"agy-step-{su.get('step_index', idx)}",
+                        "name": str(su.get("tool_name") or su.get("name") or su.get("step_type") or "tool"),
+                        "input": None,
+                        "duration_s": su.get("duration_seconds"),
+                        "is_error": su.get("state") in ("ERROR", "FAILED"),
+                    }
+                )
         elif ev_type == "item.completed":
             item = ev.get("item")
             if not isinstance(item, dict):

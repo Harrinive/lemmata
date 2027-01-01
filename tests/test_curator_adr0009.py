@@ -243,3 +243,120 @@ def test_openai_strict_schema_and_curator_topology_guidance() -> None:
     assert "never left as orphans" in _CURATOR_SYSTEM_PROMPT
     assert "core-only subgraph forms a single connected spine" in _CURATOR_SYSTEM_PROMPT
     assert "cluster-to-cluster causal edges acyclic" in _CURATOR_SYSTEM_PROMPT
+
+
+@pytest.mark.unit
+def test_curator_agy_cli_backend_and_stream_json_parsing(tmp_path: Path) -> None:
+    from lemmata_core.agent_runner import build_agent_command, parse_agent_stream_json
+    from lemmata_kg.curator import extract_curation_delta
+    from lemmata_kg.figure_presenter import run_figure_presenter
+
+    captured: list[tuple[list[str], str | None]] = []
+
+    def fake_runner(
+        cmd: list[str],
+        *,
+        input: str | None = None,
+        cwd: Path | None = None,
+        timeout: float = 45.0,
+    ) -> subprocess.CompletedProcess[str]:
+        captured.append((list(cmd), input))
+        return subprocess.CompletedProcess(
+            cmd,
+            0,
+            stdout=json.dumps(
+                {
+                    "conversation_id": "conv-1",
+                    "status": "SUCCESS",
+                    "response": json.dumps({"skip_reason": "agy_response_ok"}),
+                    "structured_output": {"skip_reason": "agy_structured_ok"},
+                }
+            ),
+            stderr="",
+        )
+
+    write_lab_note(tmp_path, slug="agy-check", title="Agy Check", body="Measured $\\omega = 5.1$ GHz.")
+    curator = BackgroundKnowledgeCurator(
+        tmp_path,
+        config=CuratorConfig(backend="agy_cli", model="gemini-4-neon-high"),
+        command_runner=fake_runner,
+    )
+    report = curator.curate()
+    assert report.backend_used == "agy_cli"
+    assert report.skip_reason == "agy_structured_ok"
+    assert len(captured) == 1
+    cmd, stdin_payload = captured[0]
+    assert cmd[:2] == ["agy", "-p"]
+    assert stdin_payload is None
+    assert "--json-schema" in cmd
+    assert "--output-format" in cmd and "json" in cmd
+    assert "--no-server" in cmd
+
+    # Also verify `response` envelope unwraps when `structured_output` is absent.
+    from lemmata_kg.curator import parse_curation_delta
+
+    parsed = parse_curation_delta(
+        json.dumps({"status": "SUCCESS", "response": '{"skip_reason": "from_response"}'})
+    )
+    assert parsed.skip_reason == "from_response"
+
+    # Verify auto-fallback reaches agy_cli when acpira/claude/codex are unavailable.
+    from lemmata_kg.curator import EvidenceBundle
+
+    delta, used, _ = extract_curation_delta(
+        EvidenceBundle(lab_notes=[]),
+        config=CuratorConfig(backend="auto"),
+        command_runner=lambda c, **kw: subprocess.CompletedProcess(
+            c,
+            1 if c[0] in ("claude", "codex") else 0,
+            stdout=json.dumps({"structured_output": {"skip_reason": "auto_agy"}})
+            if c[0] == "agy"
+            else "",
+            stderr="missing",
+        ),
+    )
+    assert used == "agy_cli"
+    assert delta.skip_reason == "auto_agy"
+
+    # Verify build_agent_command + parse_agent_stream_json for agy.
+    agy_argv = build_agent_command(
+        "agy",
+        "Polish figures",
+        workspace_root=tmp_path,
+        model="gemini-4-neon-high",
+        allow_unsafe_bypass=True,
+    )
+    assert agy_argv[:2] == ["agy", "-p"]
+    assert "--dangerously-skip-permissions" in agy_argv
+    assert "--effort" not in agy_argv
+
+    stream = "\n".join(
+        [
+            json.dumps(
+                {
+                    "event": "step_update",
+                    "step_update": {
+                        "step_index": 2,
+                        "step_type": "tool",
+                        "tool_name": "run_command",
+                        "state": "DONE",
+                        "duration_seconds": 0.4,
+                    },
+                }
+            ),
+            json.dumps(
+                {
+                    "event": "result",
+                    "result": {"status": "SUCCESS", "response": "Polished 2 figures."},
+                }
+            ),
+        ]
+    )
+    text, tcs = parse_agent_stream_json(stream)
+    assert text == "Polished 2 figures."
+    assert len(tcs) == 1 and tcs[0]["name"] == "run_command"
+
+    # Verify figure_presenter accepts backend="agy" and defaults model to gemini-4-neon-high.
+    res = run_figure_presenter(tmp_path, backend="agy", dry_run=True)
+    assert res.ran is False
+    assert res.skip_reason == "no_target_figures"

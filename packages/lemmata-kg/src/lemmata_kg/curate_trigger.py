@@ -161,6 +161,7 @@ def run_debounced_curation_worker(
     wait_debounce: bool = False,
     backend: str | None = None,
     model: str | None = None,
+    timeout_seconds: float | None = None,
     max_wait_seconds: float = 60.0,
     curator_factory: Callable[[Path], BackgroundKnowledgeCurator] | None = None,
 ) -> CurationReport | None:
@@ -205,7 +206,12 @@ def run_debounced_curation_worker(
             if model:
                 updates["model"] = model
             eff_cfg = cfg.model_copy(update=updates) if updates else cfg
-            curator = BackgroundKnowledgeCurator(root, config=eff_cfg)
+            if timeout_seconds is not None and timeout_seconds > 0:
+                curator = BackgroundKnowledgeCurator(
+                    root, config=eff_cfg, timeout_seconds=timeout_seconds
+                )
+            else:
+                curator = BackgroundKnowledgeCurator(root, config=eff_cfg)
 
         report = curator.curate(force=force)
         emit_trace(

@@ -1002,8 +1002,8 @@ def _unwrap_candidate_delta(obj: Any, *, depth: int = 0) -> CurationDelta | None
         if _DELTA_KEYS.intersection(obj.keys()):
             return CurationDelta.model_validate(obj)
 
-        # Claude CLI `--output-format json --json-schema` envelopes (`structured_output` first!)
-        for key in ("structured_output", "result", "delta", "output", "output_text"):
+        # Claude / Antigravity CLI `--output-format json --json-schema` envelopes (`structured_output` first!)
+        for key in ("structured_output", "result", "response", "delta", "output", "output_text"):
             if key in obj and obj[key] is not None:
                 res = _unwrap_candidate_delta(obj[key], depth=depth + 1)
                 if res is not None:
@@ -1238,6 +1238,56 @@ def _run_codex_cli_backend(
             schema_path.unlink(missing_ok=True)
 
 
+def _run_agy_cli_backend(
+    system_prompt: str,
+    user_prompt: str,
+    *,
+    model: str | None,
+    effort: str = "medium",
+    project_root: Path | None,
+    command_runner: CommandRunner | None,
+    timeout_seconds: float,
+) -> CurationDelta:
+    if command_runner is None and shutil.which("agy") is None:
+        raise FileNotFoundError("agy CLI not found on PATH")
+    runner = command_runner or _default_command_runner
+    schema_json = json.dumps(
+        CurationDelta.model_json_schema(), separators=(",", ":"), ensure_ascii=False
+    )
+    with tempfile.NamedTemporaryFile(
+        mode="w",
+        suffix=".json",
+        prefix="lemmata_curator_agy_schema_",
+        delete=False,
+        encoding="utf-8",
+    ) as tmp_file:
+        schema_path = Path(tmp_file.name)
+        tmp_file.write(schema_json)
+        tmp_file.flush()
+    try:
+        combined = (
+            f"{system_prompt}\n\n"
+            "Do NOT call any tools or edit any files. Return ONLY the CurationDelta JSON object.\n\n"
+            f"{user_prompt}"
+        )
+        cmd = build_structured_json_command(
+            "agy",
+            prompt=combined,
+            schema_path=schema_path,
+            model=model or "gemini-4-neon-high",
+            effort=effort,
+            timeout_s=max(30.0, timeout_seconds - 5.0),
+        )
+        proc = runner(cmd, input=None, cwd=project_root, timeout=timeout_seconds)
+        if proc.returncode != 0:
+            err = (proc.stderr or proc.stdout or "").strip()[:300]
+            raise RuntimeError(f"agy CLI exited with code {proc.returncode}: {err}")
+        return parse_curation_delta(proc.stdout)
+    finally:
+        with contextlib.suppress(OSError):
+            schema_path.unlink(missing_ok=True)
+
+
 def extract_curation_delta(
     evidence: EvidenceBundle,
     *,
@@ -1247,7 +1297,7 @@ def extract_curation_delta(
     command_runner: CommandRunner | None = None,
     backend_override: str | None = None,
     model_override: str | None = None,
-    timeout_seconds: float = 120.0,
+    timeout_seconds: float = 240.0,
 ) -> tuple[CurationDelta, str | None, list[str]]:
     """Run Stage B structured `CurationDelta` extraction using configured backend order."""
     cfg = config or CuratorConfig()
@@ -1260,8 +1310,8 @@ def extract_curation_delta(
         return CurationDelta(skip_reason="curator_backend_off"), None, warnings
 
     if mode == "auto":
-        order = ["acpira", "claude_cli", "codex_cli"]
-    elif mode in {"acpira", "claude_cli", "codex_cli"}:
+        order = ["acpira", "claude_cli", "codex_cli", "agy_cli"]
+    elif mode in {"acpira", "agy_cli", "claude_cli", "codex_cli"}:
         order = [mode]
     else:
         warnings.append(f"Unknown curator backend mode: {mode!r}")
@@ -1313,6 +1363,22 @@ def extract_curation_delta(
                 return delta, "codex_cli", warnings
             except Exception as exc:
                 warnings.append(f"codex_cli backend failed: {exc}")
+                continue
+
+        if backend == "agy_cli":
+            try:
+                delta = _run_agy_cli_backend(
+                    _CURATOR_SYSTEM_PROMPT,
+                    user_prompt,
+                    model=chosen_model,
+                    effort=chosen_effort,
+                    project_root=project_root,
+                    command_runner=command_runner,
+                    timeout_seconds=timeout_seconds,
+                )
+                return delta, "agy_cli", warnings
+            except Exception as exc:
+                warnings.append(f"agy_cli backend failed: {exc}")
                 continue
 
     return CurationDelta(skip_reason="no_available_backend"), None, warnings
@@ -1793,6 +1859,19 @@ def apply_curation_delta(
                 root, safe_id, proposal.artifacts, known_run_ids, report.warnings
             )
             report.stripped_artifacts += stripped
+            if (
+                eff_evidence is not None
+                and len(eff_evidence.lab_notes) == 1
+                and not any(
+                    a.role == "lab_note" or (a.file and is_lab_note_path(a.file))
+                    for a in validated_arts
+                )
+            ):
+                sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
+                if sole_note_rel is not None:
+                    validated_arts = _merge_artifacts(
+                        validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
+                    )
             selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
             if selected is not None:
                 promoted_rel = promote_receipt_to_tracked(root, selected)
@@ -2175,7 +2254,7 @@ class BackgroundKnowledgeCurator:
         acpira_generate: AcpiraGenerateFn | None = None,
         command_runner: CommandRunner | None = None,
         state_rel: str = DEFAULT_STATE_REL,
-        timeout_seconds: float = 120.0,
+        timeout_seconds: float = 240.0,
     ) -> None:
         self.project_root = Path(project_root)
         self.config = (

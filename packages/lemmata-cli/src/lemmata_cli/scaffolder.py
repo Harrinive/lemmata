@@ -17,6 +17,7 @@ from lemmata_core.config import (
     CONVENTIONS_REL,
     DEFAULT_EVENTS_REL,
     LENSES_REL,
+    NOTES_REL,
     TRACKED_RECEIPTS_REL,
     TRASH_REL,
     VIEWS_REL,
@@ -156,6 +157,7 @@ def init_physics_project(
 
     for rel_dir in (
         CLAIMS_REL,
+        NOTES_REL,
         LENSES_REL,
         TRACKED_RECEIPTS_REL,
         VIEWS_REL,

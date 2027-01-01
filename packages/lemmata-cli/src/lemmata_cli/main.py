@@ -1264,6 +1264,16 @@ def _parse_agent_backend(raw: str) -> Literal["claude", "codex"]:
     raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex")
 
 
+def _parse_presenter_backend(raw: str) -> Literal["claude", "codex", "agy"]:
+    if raw == "claude":
+        return "claude"
+    if raw == "codex":
+        return "codex"
+    if raw in {"agy", "antigravity"}:
+        return "agy"
+    raise ValueError(f"Invalid backend {raw!r}; expected one of: claude, codex, agy")
+
+
 @app.command()
 def step(
     workspace: Annotated[
@@ -1500,12 +1510,16 @@ def curate_cmd(
         str | None,
         typer.Option(
             "--backend",
-            help="Override curator backend (auto|acpira|claude_cli|codex_cli|off).",
+            help="Override curator backend (auto|acpira|agy_cli|claude_cli|codex_cli|off).",
         ),
     ] = None,
     model: Annotated[
         str | None,
         typer.Option("--model", help="Override curator Stage-B model."),
+    ] = None,
+    timeout: Annotated[
+        float | None,
+        typer.Option("--timeout", help="Override curator Stage-B timeout in seconds."),
     ] = None,
     json_out: Annotated[
         bool,
@@ -1535,6 +1549,7 @@ def curate_cmd(
         wait_debounce=wait_debounce,
         backend=backend,
         model=model,
+        timeout_seconds=timeout,
     )
     if report is None:
         payload = {"workspace": str(ws), "skipped": True, "skip_reason": "locked_or_uninitialized"}
@@ -1581,7 +1596,7 @@ def polish_figures_cmd(
     ] = None,
     backend: Annotated[
         str,
-        typer.Option("--backend", help="Agent backend for Visual-Polish Mode (claude|codex)."),
+        typer.Option("--backend", help="Agent backend for Visual-Polish Mode (claude|codex|agy)."),
     ] = "claude",
     model: Annotated[
         str | None,
@@ -1605,7 +1620,7 @@ def polish_figures_cmd(
         if cleaned_mode not in {"off", "on_lint", "always"}:
             raise typer.BadParameter("Expected --mode in {off, on_lint, always}.")
         eff_mode = cleaned_mode
-    eff_backend = _parse_agent_backend(backend)
+    eff_backend = _parse_presenter_backend(backend)
     ws = workspace.expanduser().resolve()
     result = run_figure_presenter(
         ws,

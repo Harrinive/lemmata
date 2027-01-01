@@ -147,7 +147,7 @@ class LayoutPaths(BaseModel):
 class CuratorConfig(BaseModel):
     """Settings for the non-blocking background Knowledge Curator and Figure Presenter."""
 
-    backend: Literal["auto", "acpira", "claude_cli", "codex_cli", "off"] = "auto"
+    backend: Literal["auto", "acpira", "agy_cli", "claude_cli", "codex_cli", "off"] = "auto"
     debounce_seconds: float = 12.0
     model: str | None = None
     reasoning_effort: Literal["low", "medium", "high"] = "medium"

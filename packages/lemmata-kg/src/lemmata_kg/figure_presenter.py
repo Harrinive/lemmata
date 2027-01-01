@@ -360,7 +360,15 @@ def run_figure_presenter(
         claim_id=claim_id,
     )
     cfg = load_lemmata_config(workspace_config_path(root)).curator
-    eff_model = model or cfg.model or ("sonnet" if backend == "claude" else "")
+    eff_model = (
+        model
+        or cfg.model
+        or (
+            "sonnet"
+            if backend == "claude"
+            else ("gemini-4-neon-high" if backend == "agy" else "")
+        )
+    )
     argv = build_agent_command(
         backend,
         prompt,
@@ -370,6 +378,7 @@ def run_figure_presenter(
         with_mcp=False,
         reasoning_effort=cfg.reasoning_effort,
         sandbox="workspace-write",
+        allow_unsafe_bypass=(backend == "agy"),
     )
     env = dict(os.environ)
     env["LEMMATA_PROJECT_ROOT"] = str(root)
