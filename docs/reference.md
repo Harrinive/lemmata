@@ -216,8 +216,8 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 ├── upstream/                   # Upstream Repo Radar registry, health dashboard, and swap playbooks
 ├── demos-and-benchmarks/       # Completed superconducting-transmon demo workspace
 ├── docs/assets/                # Dark and light VS Code screenshots, diagrams, and animated GIF tours
-├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0008)
-├── docs/canons/                # Immutable UI/UX, backend workflow, and Knowledge Map evaluation canons
+├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0009)
+├── docs/canons/                # Immutable UI/UX, backend harness, agent workflow, and Knowledge Map canons
 ├── docs/study/                 # Historical 117-repository architecture study archive
 ├── evals/                      # Offline and live UI and agent evaluation suite
 └── tests/                      # Offline pytest unit and integration suite

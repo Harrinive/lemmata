@@ -4,7 +4,7 @@
 
 ## 1. Evaluation Philosophy (Anthropic *"Demystifying Evals for AI Agents"*)
 
-Every backend harness change — prompts, skills, MCP tool contracts, HPC submission adapters, run/study enrichment, and background knowledge curation — is governed by four evaluation principles:
+Every backend harness change — prompts, skills, MCP tool contracts, HPC submission adapters, run/study enrichment, and background knowledge curation — is governed by four evaluation principles (and paired with [AGENT_WORKFLOW_CANON.md](AGENT_WORKFLOW_CANON.md) and [ADR 0009](../decisions/0009-agent-workflow-role-separation-and-prompt-design.md) for three-role workflow separation, two-layer Lab Notes, milestone live curation, and performance-first prompt design):
 
 1. **Grade Outcomes AND Transcripts Separately:** A clean final plot does not excuse a 2-minute broken SSH fallback or verbose MCP narration; conversely, valid tool calls do not excuse missing figures, dropped observables, or hallucinated citations.
 2. **Deterministic Code Graders Before Model Rubrics:** Check file existence, HDF5 integrity, signed receipts, submission latency (`< 5 s`), `#SBATCH` header preservation, `semantic_sha256` human-edit protection, and zero-jargon regex deterministically in code. Reserve the Blind Grader for scientific quality, prose clarity, claim precision, and failure-mode diagnosis.
