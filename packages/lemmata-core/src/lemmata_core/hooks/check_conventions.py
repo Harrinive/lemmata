@@ -34,6 +34,22 @@ _CONVENTION_EXTS = frozenset({".py", ".tex", ".md"})
 _SUMMARY_EXTS = frozenset({".json", ".csv"})
 
 
+def is_lemmata_research_workspace(cwd: Path) -> bool:
+    """Return True iff `cwd` contains tracked Lemmata project markers under `lemmata/`."""
+    lemmata_dir = cwd / "lemmata"
+    if not lemmata_dir.is_dir():
+        return False
+    return (
+        (lemmata_dir / "config.yaml").is_file()
+        or (lemmata_dir / "conventions.yaml").is_file()
+        or (lemmata_dir / "claims").is_dir()
+        or (lemmata_dir / "BACKTRACKS.md").is_file()
+        or (lemmata_dir / "runs.jsonl").is_file()
+        or (lemmata_dir / "figures.jsonl").is_file()
+        or (lemmata_dir / "contracts").is_dir()
+    )
+
+
 def _strip_quotes(raw: str) -> str:
     s = raw.strip()
     if len(s) >= 2 and s[0] == s[-1] and s[0] in {"'", '"'}:
@@ -263,6 +279,10 @@ def main(argv: list[str] | None = None, *, stdin_text: str | None = None) -> int
             file=sys.stderr,
         )
         return 2
+
+    explicit_invocation = bool(args.files or args.staged or args.conventions)
+    if not explicit_invocation and not is_lemmata_research_workspace(cwd):
+        return 0
 
     conv_path = (
         Path(args.conventions).expanduser()

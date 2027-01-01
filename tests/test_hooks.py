@@ -299,6 +299,96 @@ def test_check_nan_and_conventions_hook(tmp_path: Path) -> None:
 
 
 @pytest.mark.unit
+def test_ambient_convention_hooks_skip_uninitialized_non_research_workspaces(
+    tmp_git_repo: Path,
+) -> None:
+    """Ambient `after-turn` / `before-edit` convention checks must no-op on non-research repos."""
+    # Even a stray `.lemmata/runs.sqlite` cache without tracked `lemmata/` markers does not opt in.
+    (tmp_git_repo / ".lemmata").mkdir()
+    (tmp_git_repo / ".lemmata" / "runs.sqlite").write_bytes(b"")
+
+    doc = tmp_git_repo / "HARNESS_CANON.md"
+    doc.write_text(
+        "Example drift spec: `ASSERT_CONVENTION(fourier_sign == exp(+i*omega*t))`\n",
+        encoding="utf-8",
+    )
+    bad_json = tmp_git_repo / "fixture.json"
+    bad_json.write_text('{"placeholder": "NaN"}\n', encoding="utf-8")
+
+    # 1. Ambient `after-turn` (via CLI and plugin `run_hook.py`) skips non-research repo -> exit 0
+    proc_after_cli = _run_hook("after-turn", stdin_payload={"cwd": str(tmp_git_repo)})
+    assert proc_after_cli.returncode == 0
+    assert proc_after_cli.stderr == ""
+
+    proc_after_plugin = subprocess.run(
+        [sys.executable, str(PLUGIN_DIR / "run_hook.py"), "after-turn"],
+        input=json.dumps({"cwd": str(tmp_git_repo)}),
+        capture_output=True,
+        text=True,
+        cwd=tmp_git_repo,
+        check=False,
+    )
+    assert proc_after_plugin.returncode == 0
+    assert proc_after_plugin.stderr == ""
+
+    # 2. Ambient `before-edit` skips convention drift on non-research repo -> exit 0
+    proc_before_doc = _run_hook(
+        "before-edit",
+        stdin_payload={
+            "cwd": str(tmp_git_repo),
+            "tool_name": "Edit",
+            "tool_input": {
+                "file_path": str(doc),
+                "content": "Example: `ASSERT_CONVENTION(fourier_sign == exp(+i*omega*t))`\n",
+            },
+        },
+    )
+    assert proc_before_doc.returncode == 0
+    assert proc_before_doc.stderr == ""
+
+    # 3. Safety invariants still hold: binary deletion guard + fail-closed missing cwd / bad JSON
+    runs_dir = tmp_git_repo / "runs"
+    runs_dir.mkdir()
+    (runs_dir / "checkpoint.h5").write_bytes(b"HDF5_DATA")
+    proc_binary = _run_hook(
+        "before-edit",
+        stdin_payload={
+            "cwd": str(tmp_git_repo),
+            "tool_name": "Bash",
+            "tool_input": {"command": "rm -rf runs"},
+        },
+    )
+    assert proc_binary.returncode == 2
+    assert "checkpoint.h5" in proc_binary.stderr
+
+    proc_missing_cwd = _run_hook(
+        "after-turn", stdin_payload={"cwd": str(tmp_git_repo / "missing_dir")}
+    )
+    assert proc_missing_cwd.returncode == 2
+    assert "fail-closed" in proc_missing_cwd.stderr.lower()
+
+    proc_bad_json = _run_hook("after-turn", stdin_payload="{not valid json")
+    assert proc_bad_json.returncode == 2
+
+    # 4. Explicit file argument still runs checks even in a non-research repo -> exit 2
+    proc_explicit = _run_hook(
+        "check-conventions",
+        args=["--cwd", str(tmp_git_repo), str(bad_json)],
+    )
+    assert proc_explicit.returncode == 2
+    assert "NaN/Inf" in proc_explicit.stderr
+
+    # 5. Once initialized with `lemmata/conventions.yaml`, ambient `after-turn` enforces checks -> exit 2
+    save_conventions(
+        ConventionLock(hbar="1", fourier_sign="exp(-i*omega*t)"),
+        tmp_git_repo / "lemmata" / "conventions.yaml",
+    )
+    proc_after_init = _run_hook("after-turn", stdin_payload={"cwd": str(tmp_git_repo)})
+    assert proc_after_init.returncode == 2
+    assert "Convention drift" in proc_after_init.stderr
+
+
+@pytest.mark.unit
 def test_preflight_backtracks_hook(tmp_path: Path) -> None:
     bt_path = tmp_path / "lemmata" / "BACKTRACKS.md"
     append_backtrack(
