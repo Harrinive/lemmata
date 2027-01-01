@@ -47,11 +47,12 @@ def build_agy_command(
     model: str = DEFAULT_AGY_MODEL,
     timeout_s: float = 300.0,
     no_server: bool = True,
+    agy_bin: str = "agy",
     extra_args: Sequence[str] = (),
 ) -> list[str]:
     """Construct a reproducible non-interactive `agy -p` argv list."""
     argv = [
-        "agy",
+        agy_bin,
         f"-p={prompt}",
         "--model",
         model,
@@ -179,6 +180,7 @@ def run_agy(
     model: str = DEFAULT_AGY_MODEL,
     timeout_s: float = 300.0,
     no_server: bool = True,
+    agy_bin: str = "agy",
     extra_args: Sequence[str] = (),
     stdout_path: Path | None = None,
     stderr_path: Path | None = None,
@@ -189,6 +191,7 @@ def run_agy(
         model=model,
         timeout_s=timeout_s,
         no_server=no_server,
+        agy_bin=agy_bin,
         extra_args=extra_args,
     )
     t0 = time.monotonic()

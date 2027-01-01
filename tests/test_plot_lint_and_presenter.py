@@ -324,3 +324,40 @@ def test_figure_presenter_discovers_unattached_disk_figures_and_clean_agy_summar
         runner=lambda argv, cwd, env, timeout_s: AgentInvocationResult(1, claude_init, "Auth expired", 0.1),
     )
     assert res_claude.summary == "Auth expired"
+
+
+@pytest.mark.unit
+def test_plot_lint_ignores_non_plotting_scripts(tmp_path: Path) -> None:
+    solver = tmp_path / "scripts" / "search_bcc.py"
+    solver.parent.mkdir(parents=True, exist_ok=True)
+    solver.write_text(
+        "def title(label: str) -> str:\n"
+        "    return label.title()\n"
+        "def run_check() -> str:\n"
+        "    return title(label='n_aux')\n",
+        encoding="utf-8",
+    )
+    assert lint_plotting_script(solver, workspace_root=tmp_path) == []
+
+    # Real matplotlib script with raw_code_label still triggers
+    plotter = tmp_path / "scripts" / "plot_bcc.py"
+    plotter.write_text(
+        "import matplotlib.pyplot as plt\n"
+        "plt.plot([0, 1], [0, 1], label='n_aux')\n"
+        "plt.savefig('figs/bcc.png')\n",
+        encoding="utf-8",
+    )
+    hits = lint_plotting_script(plotter, workspace_root=tmp_path)
+    assert any(h.code == "raw_code_label" and h.symbol == "n_aux" for h in hits)
+
+    # Plotting helper without direct matplotlib import (subscripted/named axes) still triggers
+    helper = tmp_path / "scripts" / "plot_panel_helper.py"
+    helper.write_text(
+        "def draw_panel(axes, ax_main, x, y):\n"
+        "    axes[0].semilogy(x, y, label='chi_raw')\n"
+        "    ax_main.plot(x, y, label='g_eff')\n",
+        encoding="utf-8",
+    )
+    helper_hits = lint_plotting_script(helper, workspace_root=tmp_path)
+    assert any(h.code == "raw_code_label" and h.symbol == "chi_raw" for h in helper_hits)
+    assert any(h.code == "raw_code_label" and h.symbol == "g_eff" for h in helper_hits)

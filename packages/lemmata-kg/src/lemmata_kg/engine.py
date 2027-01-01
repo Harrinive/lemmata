@@ -378,19 +378,20 @@ def update_curator_watermarks(
     updates: Mapping[str, str] | None = None,
     removals: Iterable[str] | None = None,
     create_if_missing: bool = False,
+    state_path: Path | None = None,
 ) -> None:
     """Atomically update or remove claim watermarks in `.lemmata/kg_curator_state.json`."""
     update_map = dict(updates or {})
     remove_ids = tuple(removals or ())
     if not update_map and not remove_ids:
         return
-    state_path = Path(project_root) / DEFAULT_CURATOR_STATE_REL
-    if not create_if_missing and not state_path.is_file():
+    resolved_state_path = state_path or (Path(project_root) / DEFAULT_CURATOR_STATE_REL)
+    if not create_if_missing and not resolved_state_path.is_file():
         return
-    with file_lock(state_path):
-        if state_path.is_file():
+    with file_lock(resolved_state_path):
+        if resolved_state_path.is_file():
             try:
-                raw_state = json.loads(state_path.read_text(encoding="utf-8"))
+                raw_state = json.loads(resolved_state_path.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 if not create_if_missing:
                     return
@@ -411,7 +412,7 @@ def update_curator_watermarks(
         for cid in remove_ids:
             watermarks.pop(cid, None)
         _atomic_write_text(
-            state_path,
+            resolved_state_path,
             json.dumps(raw_state, indent=2, ensure_ascii=False) + "\n",
         )
 
@@ -2516,11 +2517,13 @@ class KnowledgeGraphEngine:
         kind: EdgeKind | str,
         *,
         actor: str = "researcher",
+        expected_markdown_sha256: str | None = None,
     ) -> dict[str, Any]:
         """Directly remove a directed edge from `source`'s Markdown file and record undo history."""
         with self.mutation_lock():
             validate_claim_id(source)
             validate_claim_id(target)
+            self._check_claim_preimage(source, expected_markdown_sha256)
             ekind = kind if isinstance(kind, EdgeKind) else EdgeKind(str(kind).strip())
             existing = self._read_claim_for_mutation(source)
             if existing is None:
@@ -2538,6 +2541,7 @@ class KnowledgeGraphEngine:
             with self._change_scope() as (before_files, is_outer):
                 before_obs = self._obs_json_snapshot() if is_outer else {}
                 self._snapshot_claim_before_write(source)
+                self._check_claim_preimage(source, expected_markdown_sha256)
                 from .observation import record_edge_removal
 
                 self.store.write_claim(node, remaining)

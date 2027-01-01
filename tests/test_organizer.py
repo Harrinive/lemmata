@@ -2677,7 +2677,74 @@ def test_audit_iteration3_calibration_question_cycles_small_core_task_md_and_dra
     assert any("docs/task" in f or f == "task" for f in audit2.uncovered_families)
 
 
+@pytest.mark.unit
+def test_corpus_family_coverage_does_not_leak_across_sibling_script_families(tmp_path: Path) -> None:
+    scripts = tmp_path / "scripts"
+    scripts.mkdir()
+    (scripts / "simulation_alpha.py").write_text("def sim(): return 1\n", encoding="utf-8")
+    (scripts / "verify_gamma.py").write_text("assert True\n", encoding="utf-8")
+    subpkg = scripts / "subpkg"
+    subpkg.mkdir()
+    (subpkg / "helper_sweep.py").write_text("def run(): return 2\n", encoding="utf-8")
 
+    notebooks = tmp_path / "notebooks"
+    notebooks.mkdir()
+    (notebooks / "tiny.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    (notebooks / "floquet_sweep_analysis.py").write_text("def floquet(): return 3\n", encoding="utf-8")
 
+    eng = KnowledgeGraphEngine(tmp_path)
+    eng.upsert_node(
+        ClaimNode(
+            id="C-SIM",
+            kind=ClaimKind.NUMERIC,
+            title="Alpha simulation baseline",
+            statement="Verified simulation alpha.",
+            priority=ClaimPriority.CORE,
+            artifacts=[
+                ArtifactRef(file="scripts/simulation_alpha.py"),
+                ArtifactRef(file="scripts/subpkg"),
+                ArtifactRef(file="notebooks/tiny.png"),
+            ],
+        ),
+        actor="user",
+    )
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    # Covering one family inside scripts/, or citing scripts/subpkg dir, must NOT mark scripts/verification covered
+    assert "scripts/simulation" in audit.covered_families
+    assert "scripts/verification" in audit.uncovered_families
+    # Citing an excluded figure_bundle sibling inside notebooks/ must NOT mark notebooks/simulation covered
+    assert any(f.startswith("notebooks/") for f in audit.uncovered_families)
 
+    # Citing a nested subdirectory belonging to a family (scanned subdir or data-only subdir) DOES cover it
+    analysis = tmp_path / "analysis"
+    (analysis / "nested").mkdir(parents=True)
+    (analysis / "outputs").mkdir(parents=True)
+    (analysis / "main.tex").write_text("\\section{Intro}\n", encoding="utf-8")
+    (analysis / "nested" / "sub.md").write_text("# Sub\n", encoding="utf-8")
+    (analysis / "outputs" / "res.npz").write_bytes(b"npz")
+    eng.upsert_node(
+        ClaimNode(
+            id="C-ANA-SUB",
+            kind=ClaimKind.ANALYTIC,
+            title="Nested analysis note",
+            statement="Summarizes nested analysis.",
+            artifacts=[ArtifactRef(file="analysis/nested")],
+        ),
+        actor="user",
+    )
+    audit_nested = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert "analysis" in audit_nested.covered_families
+
+    eng.upsert_node(
+        ClaimNode(
+            id="C-ANA-SUB",
+            kind=ClaimKind.ANALYTIC,
+            title="Analysis output data",
+            statement="Summarizes outputs directory.",
+            artifacts=[ArtifactRef(file="analysis/outputs")],
+        ),
+        actor="user",
+    )
+    audit_outputs = analyze_knowledge_graph(tmp_path, include_corpus_coverage=True)
+    assert "analysis" in audit_outputs.covered_families
 

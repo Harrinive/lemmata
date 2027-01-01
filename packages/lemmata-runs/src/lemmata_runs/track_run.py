@@ -1555,9 +1555,9 @@ def run_tracked(
                         current["source_hash"] = source_hash
                     if not current.get("conventions_sha256") and conventions_sha256:
                         current["conventions_sha256"] = conventions_sha256
-                    if rc == 0:
+                    if rc == 0 or was_cancelled:
                         current["figures"] = _merge_unique(current.get("figures"), new_figures)
-                        if hashes and stdout_complete_snap and stdout_bytes_snap <= tail_limit:
+                        if rc == 0 and hashes and stdout_complete_snap and stdout_bytes_snap <= tail_limit:
                             tag = _save_metrics(ws, safe_id, started_iso, hashes, tail_snapshot)
                             if tag:
                                 current["tags"] = _merge_unique(current.get("tags"), [tag])
@@ -1582,7 +1582,13 @@ def run_tracked(
                         current["status"] = "failed"
                         current["overall_health"] = "fail"
                     _persist_runcard(ws, current)
-                    if rc == 0 and trigger_curate:
+                    if trigger_curate and (
+                        rc == 0
+                        or (
+                            was_cancelled
+                            and (current.get("observables") or new_data or new_figures)
+                        )
+                    ):
                         _maybe_trigger_milestone_curation(ws)
     finally:
         for sig, handler in previous_handlers.items():

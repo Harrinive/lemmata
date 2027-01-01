@@ -9,6 +9,7 @@ import sys
 import time
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 
 import pytest
 from lemmata_cli.client_config import register_mcp_client
@@ -509,3 +510,110 @@ def test_agy_hooks_idle_pause_legacy_state_and_stream_json_dedup(
     # Top-level response fallback when result dict omits response
     top_resp = json.dumps({"event": "result", "result": {"status": "SUCCESS"}, "response": "Top-level."})
     assert parse_agent_stream_json(top_resp)[0] == "Top-level."
+
+
+@pytest.mark.unit
+def test_agy_hooks_late_checkpoint_nonblocking_lock_and_worker_log(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fcntl
+
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+
+    # 1. Late checkpoint fires once at elapsed >= 1800s when has_notes=True and includes split-brain extras
+    proj = tmp_path / "ws_late"
+    init_physics_project(proj)
+    (proj / "lemmata" / "notes" / "stage1.md").write_text("# Stage 1\n", encoding="utf-8")
+    (proj / "progress.md").write_text("# root stray\n", encoding="utf-8")
+    art = tmp_path / "art_late"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 2805.0)
+    nudge = mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 2}
+    )
+    assert "injectSteps" in nudge
+    late_text = nudge["injectSteps"][0]["systemMessage"]["systemMessage"]
+    assert "Checkpoint reminder:" in late_text
+    assert "Detected root `progress.md`" in late_text
+    # Second call does not re-fire
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj), "conversationId": "c_late", "artifactDirectoryPath": str(art), "invocationNum": 3}
+    ) == {}
+
+    # 1b. Firing bucket 48 at elapsed >= 1800s does NOT trigger an immediate back-to-back late checkpoint
+    proj_b48 = tmp_path / "ws_b48"
+    init_physics_project(proj_b48)
+    art_b48 = tmp_path / "art_b48"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 1950.0)
+    r_b18 = mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 2}
+    )
+    assert "Milestone checkpoint:" in r_b18["injectSteps"][0]["systemMessage"]["systemMessage"]
+    monkeypatch.setattr(mod.time, "time", lambda: 2900.0)
+    r_b48 = mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 3}
+    )
+    assert "Milestone checkpoint:" in r_b48["injectSteps"][0]["systemMessage"]["systemMessage"]
+    (proj_b48 / "lemmata" / "notes" / "s1.md").write_text("# Note\n", encoding="utf-8")
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b48), "conversationId": "c_b48", "artifactDirectoryPath": str(art_b48), "invocationNum": 4}
+    ) == {}
+
+    # 1c. Firing bucket 18 at elapsed >= 1800s also suppresses an immediate back-to-back late checkpoint
+    proj_b18 = tmp_path / "ws_b18"
+    init_physics_project(proj_b18)
+    art_b18 = tmp_path / "art_b18"
+    monkeypatch.setattr(mod.time, "time", lambda: 1000.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b18), "conversationId": "c_b18", "artifactDirectoryPath": str(art_b18), "invocationNum": 1}
+    ) == {}
+    monkeypatch.setattr(mod.time, "time", lambda: 2900.0)
+    r_late18 = mod.handle_pre_invocation(
+        {"cwd": str(proj_b18), "conversationId": "c_b18", "artifactDirectoryPath": str(art_b18), "invocationNum": 2}
+    )
+    assert "Milestone checkpoint:" in r_late18["injectSteps"][0]["systemMessage"]["systemMessage"]
+    (proj_b18 / "lemmata" / "notes" / "s1.md").write_text("# Note\n", encoding="utf-8")
+    monkeypatch.setattr(mod.time, "time", lambda: 2905.0)
+    assert mod.handle_pre_invocation(
+        {"cwd": str(proj_b18), "conversationId": "c_b18", "artifactDirectoryPath": str(art_b18), "invocationNum": 3}
+    ) == {}
+
+    # 2. Non-blocking _state_lock yields False on contention timeout so hook fails open safely
+    state_path = tmp_path / "lock_dir" / "state.json"
+    state_path.parent.mkdir(parents=True)
+    lock_file = state_path.parent / f".{state_path.name}.lock"
+    with lock_file.open("a+") as fh:
+        fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+        try:
+            t0 = mod.time.monotonic()
+            with mod._state_lock(state_path, max_wait_s=0.08) as acquired:
+                elapsed = mod.time.monotonic() - t0
+                assert acquired is False
+            assert elapsed < 0.5
+        finally:
+            fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+    # 3. _spawn_async_curate directs output to .lemmata/curator_worker.log (not DEVNULL)
+    seen_streams: dict[str, Any] = {}
+
+    def fake_popen(cmd: list[str], **kwargs: Any) -> Any:
+        seen_streams["stdout"] = kwargs.get("stdout")
+        seen_streams["stderr"] = kwargs.get("stderr")
+        return None
+
+    monkeypatch.setattr(mod, "_resolve_lemmata_cli", lambda: "/fake/lemmata")
+    monkeypatch.setattr(mod.subprocess, "Popen", fake_popen)
+    assert mod._spawn_async_curate(proj) is True
+    assert (proj / ".lemmata" / "curator_worker.log").exists()
+    assert seen_streams["stdout"] is not mod.subprocess.DEVNULL
+    assert seen_streams["stderr"] is seen_streams["stdout"]

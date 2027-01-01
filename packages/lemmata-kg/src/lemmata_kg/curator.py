@@ -11,7 +11,7 @@ import sqlite3
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -57,8 +57,13 @@ from lemmata_core.text_sanitize import (
 )
 from pydantic import AliasChoices, BaseModel, Field, PrivateAttr, ValidationError, field_validator
 
-from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, is_claim_staleness_eligible
-from lemmata_kg.markdown_store import _atomic_write_text, render_claim_markdown, validate_claim_id
+from lemmata_kg.engine import (
+    KnowledgeGraphEngine,
+    is_claim_protected,
+    is_claim_staleness_eligible,
+    update_curator_watermarks,
+)
+from lemmata_kg.markdown_store import _atomic_write_text, validate_claim_id
 from lemmata_kg.notes import (
     LabNoteSummary,
     detect_changed_lab_notes,
@@ -137,8 +142,8 @@ Rules:
 
 2. Node kinds, status & premise revisions:
    - Choose `kind` strictly from: `assumption` (premises, definitions, models, regimes),
-     `analytic` (derivations, theorems, lemmas, analytical no-gos), `numeric` (simulations,
-     sweeps, numerical audits), or `question` (open research questions).
+     `analytic` (derivations, theorems, exact mathematical equivalences, analytical no-gos),
+     `numeric` (simulations, sweeps, numerical audits), or `question` (open research questions).
    - Keep all automated claims `draft` (the human researcher accepts claims after reviewing
      evidence and cross-checks; `question` can never be accepted). Record falsified claims
      with `status="refuted"`.
@@ -152,9 +157,11 @@ Rules:
 
 3. Granularity, slide prose & question lifecycle:
    - Keep each claim atomic at 1 slide/step per claim (one primary optimum or regime per
-     numeric claim; verify simple stated identities such as $\sqrt{J}$ vs $J$; multiple
-     claims may share a `run_id` and `receipt_id`). Populate concise `regime` key-value
-     metadata consistently across every curation pass (including later passes). Check
+     numeric claim; when one run reports multiple distinct scalar observables/channels,
+     preserve every key observable in the claim or split into per-observable claims; verify
+     simple stated identities such as $\sqrt{J}$ vs $J$; multiple claims may share a
+     `run_id` and `receipt_id`). Reuse exact `regime` key names from `existing_claims_digest`
+     (never duplicate synonyms such as `d`/`degree` or `m`/`modes`). Check
      `existing_claims_digest` before emitting `new_claims` to avoid duplicates; emit
      `update_claims` or `new_edges` instead.
    - Write `summary` as a crisp 1-2 sentence physical takeaway (target <= 180 chars; never
@@ -174,7 +181,8 @@ Rules:
 4. Big-picture priority & clusters:
    - Assign `priority` orthogonally to epistemic status (default `"supporting"`): reserve
      `"core"` for the 3-7 headline spine claims answering the central research question
-     (<= 35% of active claims); connect consecutive `"core"` claims directly to one another
+     (at least 3 once >= 5 active claims exist, and <= 35% of active claims once above 3 core claims);
+     connect consecutive `"core"` claims directly to one another
      (`depends_on` / `supports`) so the core-only subgraph forms a single connected spine
      rather than relying solely on indirect supporting bridges; use `"supporting"` for
      lemmas, derivations, checks, and open questions; use `"archived"` for dropped, obsolete,
@@ -604,6 +612,7 @@ def _build_existing_claims_digest(
                 "spine_order": node.spine_order,
                 "statement_excerpt": node.statement[:1200],
                 "statement_truncated": len(node.statement) > 1200,
+                "regime": dict(node.regime),
                 "tags": list(node.tags),
                 "cluster": node.cluster,
                 "artifacts": [
@@ -753,13 +762,9 @@ def run_stage_a(
 
         # 2. Discover runs, receipts, figures, and tracked Lab Notes
         all_runs = _discover_workspace_runs(root)
-        curatable_runs = [
-            r
-            for r in all_runs
-            if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.CANCELLED}
-        ]
+        curatable_runs = [r for r in all_runs if _is_curatable_run(r)]
         seen_run_ids = set(state.last_run_ids)
-        new_runs = [r for r in curatable_runs if r.run_id not in seen_run_ids]
+        new_runs = [r for r in curatable_runs if _run_watermark_key(r) not in seen_run_ids]
 
         passing_receipts = _discover_passing_receipts(root)
         seen_receipt_ids = set(state.last_receipt_ids)
@@ -982,7 +987,7 @@ def run_stage_a(
             observed_logic_hashes=observed_logic_hashes,
             observed_note_sha256=observed_note_sha256,
             observed_backtracks_sha256=observed_backtracks_sha256,
-            observed_run_ids=[r.run_id for r in curatable_runs],
+            observed_run_ids=[_run_watermark_key(r) for r in curatable_runs],
             observed_receipt_ids=[r.receipt_id for r in passing_receipts],
             session_turn_counts=session_turn_counts,
             warnings=warnings,
@@ -1696,7 +1701,7 @@ def _proposal_has_new_evidence(
         return True
     if "spine_order" in proposal.model_fields_set and proposal.spine_order != existing.spine_order:
         return True
-    if any(k not in existing.regime or existing.regime[k] != v for k, v in proposal.regime.items()):
+    if _merge_regime_canonical(existing.regime, proposal.regime) != existing.regime:
         return True
     if any(t not in existing.tags for t in proposal.tags):
         return True
@@ -1717,6 +1722,103 @@ def _proposal_has_new_evidence(
     return False
 
 
+def _merge_regime_canonical(
+    existing_regime: Mapping[str, Any], incoming_regime: Mapping[str, Any]
+) -> dict[str, Any]:
+    """Merge regime dicts while reusing existing key spelling on case/separator matches."""
+    merged = dict(existing_regime)
+    canonical_map = {
+        re.sub(r"[\s_-]+", "_", k.strip().lower()): k for k in existing_regime
+    }
+    for k, v in incoming_regime.items():
+        norm = re.sub(r"[\s_-]+", "_", k.strip().lower())
+        target_key = canonical_map.get(norm, k)
+        merged[target_key] = v
+        canonical_map.setdefault(norm, target_key)
+    return merged
+
+
+def _is_curatable_run(run: RunCard) -> bool:
+    """Return True for finished runs or cancelled runs that saved concrete partial evidence."""
+    if run.status in {RunStatus.PLANNED, RunStatus.RUNNING}:
+        return False
+    if run.status == RunStatus.CANCELLED:
+        return bool(run.observables or run.data_files or run.figures)
+    return True
+
+
+def _run_watermark_key(run: RunCard) -> str:
+    """Status-qualified watermark key so a curated cancelled run does not suppress a retried SUCCESS."""
+    return f"{run.run_id}:cancelled" if run.status == RunStatus.CANCELLED else run.run_id
+
+
+def _norm_workspace_rel_path(root: Path, raw_path: str) -> str:
+    resolved = resolve_workspace_file(root, raw_path)
+    if resolved is not None:
+        return resolved
+    return re.sub(r"^(?:\./)+", "", raw_path.strip().replace("\\", "/"))
+
+
+def _backfill_numeric_run_id(
+    root: Path,
+    proposal: ClaimProposalDelta,
+    validated_arts: list[ArtifactRef],
+    eff_evidence: EvidenceBundle | None,
+) -> list[ArtifactRef]:
+    """Attach a unique matching run_id onto numeric claims when Stage B omitted run provenance."""
+    if (
+        proposal.kind != ClaimKind.NUMERIC
+        or eff_evidence is None
+        or not eff_evidence.new_runs
+        or any(a.run_id for a in validated_arts)
+    ):
+        return validated_arts
+    art_files = {_norm_workspace_rel_path(root, a.file) for a in validated_arts if a.file}
+    if not art_files:
+        return validated_arts
+
+    if proposal.status == EpistemicStatus.REFUTED:
+        candidate_pools: tuple[list[RunCard], ...] = (list(eff_evidence.new_runs),)
+    else:
+        success_runs = [mr for mr in eff_evidence.new_runs if mr.status == RunStatus.SUCCESS]
+        cancelled_ev_runs = [
+            mr
+            for mr in eff_evidence.new_runs
+            if mr.status == RunStatus.CANCELLED and (mr.observables or mr.data_files or mr.figures)
+        ]
+        candidate_pools = (success_runs, cancelled_ev_runs)
+
+    for pool in candidate_pools:
+        if not pool:
+            continue
+        data_matches = [
+            mr
+            for mr in pool
+            if art_files & {_norm_workspace_rel_path(root, f) for f in mr.data_files if f}
+        ]
+        if len(data_matches) == 1:
+            return _merge_artifacts(
+                validated_arts,
+                [ArtifactRef(run_id=data_matches[0].run_id, role="run_provenance")],
+            )
+        if len(data_matches) > 1:
+            return validated_arts
+
+        src_matches = [
+            mr
+            for mr in pool
+            if art_files & {_norm_workspace_rel_path(root, f) for f in mr.source_files if f}
+        ]
+        if len(src_matches) == 1:
+            return _merge_artifacts(
+                validated_arts,
+                [ArtifactRef(run_id=src_matches[0].run_id, role="run_provenance")],
+            )
+        if len(src_matches) > 1:
+            return validated_arts
+    return validated_arts
+
+
 def _apply_update_to_existing(
     kg: KnowledgeGraphEngine,
     existing: ClaimNode,
@@ -1728,7 +1830,6 @@ def _apply_update_to_existing(
     conventions_sha256: str | None,
     report: CurationReport,
     expected_hashes: dict[str, str | None],
-    edges_by_source: dict[str, list[KnowledgeEdge]],
 ) -> None:
     if (
         existing.status == EpistemicStatus.ACCEPTED
@@ -1751,7 +1852,7 @@ def _apply_update_to_existing(
         if "spine_order" in proposal.model_fields_set
         else existing.spine_order
     )
-    merged_regime = {**existing.regime, **proposal.regime}
+    merged_regime = _merge_regime_canonical(existing.regime, proposal.regime)
     merged_tags = _dedupe_ordered([*existing.tags, *proposal.tags])
     merged_artifacts = _merge_artifacts(existing.artifacts, validated_artifacts)
     merged_cluster = existing.cluster if existing.cluster is not None else proposal.cluster
@@ -1858,7 +1959,7 @@ def _apply_update_to_existing(
         return
 
     saved = kg.upsert_node(updated_node, actor="curator", expected_markdown_sha256=expected_hashes.get(existing.id) or "absent")
-    expected_hashes[saved.id] = hashlib.sha256(render_claim_markdown(saved, edges_by_source.get(saved.id, [])).encode()).hexdigest()
+    expected_hashes.update(kg._current_disk_hashes([saved.id]))
     state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
     report.updated_claims.append(saved.id)
 
@@ -2032,84 +2133,259 @@ def apply_curation_delta(
 
         kg.reconcile_claims()
         expected_hashes = kg._current_disk_hashes(path.stem for path in kg.store.claims_dir.glob("*.md"))
-        nodes_by_id, edges_by_source, _ = kg._load_graph_snapshot()
+        nodes_by_id, _, _ = kg._load_graph_snapshot()
         remapped_ids: dict[str, str] = {}
         created_in_this_pass: set[str] = set()
         colliding_raw_ids: set[str] = set()
         conv_sha = eff_evidence.conventions_sha256 if eff_evidence is not None else None
 
-        # 1. Process new_claims
-        for raw_proposal in delta.new_claims:
-            proposal = _sanitize_proposal_latex(raw_proposal)
-            safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
-            reassigned_collision = False
-            if safe_id in created_in_this_pass and safe_id in nodes_by_id:
-                existing_same = nodes_by_id[safe_id]
-                if _find_jaccard_duplicate(proposal, [existing_same]) is None:
-                    new_id = _next_sibling_claim_id(safe_id, set(nodes_by_id.keys()))
-                    report.warnings.append(
-                        f"Reassigned colliding in-pass claim ID '{safe_id}' -> '{new_id}' "
-                        "to preserve distinct finding"
-                    )
-                    colliding_raw_ids.add(proposal.id)
-                    safe_id = new_id
-                    reassigned_collision = True
-            if not reassigned_collision:
-                remapped_ids.setdefault(proposal.id, safe_id)
-
-            validated_arts, stripped = _validate_artifacts_for_claim(
-                root, safe_id, proposal.artifacts, known_run_ids, report.warnings
-            )
-            report.stripped_artifacts += stripped
-            if (
-                not validated_arts
-                and eff_evidence is not None
-                and len(eff_evidence.lab_notes) == 1
-            ):
-                sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
-                if sole_note_rel is not None:
-                    validated_arts = _merge_artifacts(
-                        validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
-                    )
-            selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
-            if selected is not None:
-                promoted_rel = promote_receipt_to_tracked(root, selected)
-                validated_arts = [
-                    a
-                    for a in validated_arts
-                    if not (
-                        a.file
-                        and is_receipt_artifact_path(a.file)
-                        and Path(a.file).stem == selected.receipt_id
-                    )
-                ]
-                validated_arts = _merge_artifacts(
-                    validated_arts,
-                    [
-                        ArtifactRef(
-                            file=promoted_rel,
-                            run_id=selected.run_id,
-                            role="verification_receipt",
+        try:
+            # 1. Process new_claims
+            for raw_proposal in delta.new_claims:
+                proposal = _sanitize_proposal_latex(raw_proposal)
+                safe_id = _sanitize_claim_id(proposal.id, proposal.title or proposal.statement)
+                reassigned_collision = False
+                if safe_id in created_in_this_pass and safe_id in nodes_by_id:
+                    existing_same = nodes_by_id[safe_id]
+                    if _find_jaccard_duplicate(proposal, [existing_same]) is None:
+                        new_id = _next_sibling_claim_id(safe_id, set(nodes_by_id.keys()))
+                        report.warnings.append(
+                            f"Reassigned colliding in-pass claim ID '{safe_id}' -> '{new_id}' "
+                            "to preserve distinct finding"
                         )
-                    ],
+                        colliding_raw_ids.add(proposal.id)
+                        safe_id = new_id
+                        reassigned_collision = True
+                if not reassigned_collision:
+                    remapped_ids.setdefault(proposal.id, safe_id)
+
+                validated_arts, stripped = _validate_artifacts_for_claim(
+                    root, safe_id, proposal.artifacts, known_run_ids, report.warnings
                 )
-
-            effective_status = proposal.status
-            if effective_status == EpistemicStatus.ACCEPTED:
-                effective_status = EpistemicStatus.DRAFT
-                if proposal.kind == ClaimKind.QUESTION:
-                    report.warnings.append(
-                        f"Downgraded question '{safe_id}' from accepted to draft: questions cannot be accepted"
+                report.stripped_artifacts += stripped
+                if (
+                    not validated_arts
+                    and eff_evidence is not None
+                    and len(eff_evidence.lab_notes) == 1
+                ):
+                    sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
+                    if sole_note_rel is not None:
+                        validated_arts = _merge_artifacts(
+                            validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
+                        )
+                selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
+                if selected is not None:
+                    promoted_rel = promote_receipt_to_tracked(root, selected)
+                    validated_arts = [
+                        a
+                        for a in validated_arts
+                        if not (
+                            a.file
+                            and is_receipt_artifact_path(a.file)
+                            and Path(a.file).stem == selected.receipt_id
+                        )
+                    ]
+                    validated_arts = _merge_artifacts(
+                        validated_arts,
+                        [
+                            ArtifactRef(
+                                file=promoted_rel,
+                                run_id=selected.run_id,
+                                role="verification_receipt",
+                            )
+                        ],
                     )
-                else:
-                    report.warnings.append(
-                        f"Downgraded claim '{safe_id}' from accepted to draft: only the researcher accepts claims"
-                    )
+                validated_arts = _backfill_numeric_run_id(root, proposal, validated_arts, eff_evidence)
 
-            if safe_id in nodes_by_id:
+                effective_status = proposal.status
+                if effective_status == EpistemicStatus.ACCEPTED:
+                    effective_status = EpistemicStatus.DRAFT
+                    if proposal.kind == ClaimKind.QUESTION:
+                        report.warnings.append(
+                            f"Downgraded question '{safe_id}' from accepted to draft: questions cannot be accepted"
+                        )
+                    else:
+                        report.warnings.append(
+                            f"Downgraded claim '{safe_id}' from accepted to draft: only the researcher accepts claims"
+                        )
+
+                if safe_id in nodes_by_id:
+                    _apply_update_to_existing(
+                        kg,
+                        nodes_by_id[safe_id],
+                        proposal,
+                        validated_arts,
+                        effective_status=effective_status,
+                        state=cur_state,
+                        conventions_sha256=conv_sha,
+                        report=report,
+                        expected_hashes=expected_hashes,
+                    )
+                    refreshed = kg.get_node(safe_id)
+                    if refreshed is not None:
+                        nodes_by_id[safe_id] = refreshed
+                    continue
+
+                # Jaccard deduplication against existing + newly created claims
+                dup = _find_jaccard_duplicate(proposal, list(nodes_by_id.values()))
+                if dup is not None:
+                    if proposal.id not in colliding_raw_ids:
+                        remapped_ids[proposal.id] = dup.id
+                    remapped_ids[safe_id] = dup.id
+                    dup_effective_status = effective_status
+
+                    if _proposal_has_new_evidence(dup, proposal, validated_arts, dup_effective_status):
+                        _apply_update_to_existing(
+                            kg,
+                            dup,
+                            proposal,
+                            validated_arts,
+                            effective_status=dup_effective_status,
+                            state=cur_state,
+                            conventions_sha256=conv_sha,
+                            report=report,
+                            expected_hashes=expected_hashes,
+                        )
+                        refreshed = kg.get_node(dup.id)
+                        if refreshed is not None:
+                            nodes_by_id[dup.id] = refreshed
+                        report.warnings.append(
+                            f"Deduplicated new claim '{safe_id}' into '{dup.id}' "
+                            f"(Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f}) and routed new evidence through update path"
+                        )
+                    else:
+                        report.warnings.append(
+                            f"Deduplicated new claim '{safe_id}' (Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f} with '{dup.id}')"
+                        )
+                    continue
+
+                title = proposal.title.strip() or (
+                    proposal.statement.strip().splitlines()[0][:80]
+                    if proposal.statement.strip()
+                    else safe_id
+                )
+                new_node = ClaimNode(
+                    id=safe_id,
+                    kind=proposal.kind,
+                    title=title,
+                    summary=proposal.summary.strip(),
+                    statement=proposal.statement.strip(),
+                    status=effective_status,
+                    priority=proposal.priority,
+                    priority_rationale=proposal.priority_rationale.strip(),
+                    spine_order=proposal.spine_order,
+                    regime=dict(proposal.regime),
+                    artifacts=validated_arts,
+                    tags=_dedupe_ordered(proposal.tags),
+                    conventions_sha256=conv_sha,
+                    curated_by="curator",
+                    user_locked=False,
+                    cluster=proposal.cluster,
+                )
+                saved = kg.upsert_node(new_node, actor="curator", expected_markdown_sha256="absent")
+                expected_hashes.update(kg._current_disk_hashes([saved.id]))
+                cur_state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
+                nodes_by_id[saved.id] = saved
+                created_in_this_pass.add(saved.id)
+                report.created_claims.append(saved.id)
+
+            # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
+            for raw_proposal in delta.update_claims:
+                proposal = _sanitize_proposal_latex(raw_proposal)
+                if proposal.id in colliding_raw_ids:
+                    report.warnings.append(
+                        f"Ambiguous update_claims reference to colliding in-pass ID '{proposal.id}'; "
+                        f"resolved to '{remapped_ids.get(proposal.id, proposal.id)}'"
+                    )
+                target_id = remapped_ids.get(proposal.id, proposal.id)
+                existing = nodes_by_id.get(target_id)
+                if existing is None:
+                    report.warnings.append(
+                        f"Skipped update_claims entry for unknown claim '{proposal.id}'"
+                    )
+                    continue
+
+                validated_arts, stripped = _validate_artifacts_for_claim(
+                    root, existing.id, proposal.artifacts, known_run_ids, report.warnings
+                )
+                report.stripped_artifacts += stripped
+                is_substantive_content_edit = bool(
+                    proposal.append_statement.strip()
+                    or (
+                        proposal.statement.strip()
+                        and proposal.statement.strip() != existing.statement.strip()
+                    )
+                    or (
+                        proposal.summary.strip()
+                        and proposal.summary.strip() != existing.summary.strip()
+                    )
+                )
+                is_retirement_edit = (
+                    proposal.priority == ClaimPriority.ARCHIVED
+                    or proposal.status
+                    in {
+                        EpistemicStatus.SUPERSEDED,
+                        EpistemicStatus.REFUTED,
+                        EpistemicStatus.QUARANTINED,
+                    }
+                )
+                if (
+                    not validated_arts
+                    and is_substantive_content_edit
+                    and not is_retirement_edit
+                    and eff_evidence is not None
+                    and len(eff_evidence.lab_notes) == 1
+                ):
+                    sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
+                    if sole_note_rel is not None:
+                        already_linked = any(
+                            (resolve_workspace_file(root, a.file) or a.file) == sole_note_rel
+                            for a in existing.artifacts
+                            if a.file
+                        )
+                        if not already_linked:
+                            validated_arts = _merge_artifacts(
+                                validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
+                            )
+                selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
+                if selected is not None:
+                    promoted_rel = promote_receipt_to_tracked(root, selected)
+                    validated_arts = [
+                        a
+                        for a in validated_arts
+                        if not (
+                            a.file
+                            and is_receipt_artifact_path(a.file)
+                            and Path(a.file).stem == selected.receipt_id
+                        )
+                    ]
+                    validated_arts = _merge_artifacts(
+                        validated_arts,
+                        [
+                            ArtifactRef(
+                                file=promoted_rel,
+                                run_id=selected.run_id,
+                                role="verification_receipt",
+                            )
+                        ],
+                    )
+                validated_arts = _backfill_numeric_run_id(root, proposal, validated_arts, eff_evidence)
+
+                effective_status = proposal.status
+                if effective_status == EpistemicStatus.ACCEPTED:
+                    effective_status = EpistemicStatus.DRAFT
+                    if proposal.kind == ClaimKind.QUESTION:
+                        report.warnings.append(
+                            f"Downgraded update to question '{existing.id}' from accepted to draft: questions cannot be accepted"
+                        )
+                    else:
+                        report.warnings.append(
+                            f"Downgraded update to claim '{existing.id}' from accepted to draft: only the researcher accepts claims"
+                        )
+
                 _apply_update_to_existing(
                     kg,
-                    nodes_by_id[safe_id],
+                    existing,
                     proposal,
                     validated_arts,
                     effective_status=effective_status,
@@ -2117,215 +2393,78 @@ def apply_curation_delta(
                     conventions_sha256=conv_sha,
                     report=report,
                     expected_hashes=expected_hashes,
-                    edges_by_source=edges_by_source,
                 )
-                refreshed = kg.get_node(safe_id)
+                refreshed = kg.get_node(existing.id)
                 if refreshed is not None:
-                    nodes_by_id[safe_id] = refreshed
-                continue
+                    nodes_by_id[existing.id] = refreshed
 
-            # Jaccard deduplication against existing + newly created claims
-            dup = _find_jaccard_duplicate(proposal, list(nodes_by_id.values()))
-            if dup is not None:
-                if proposal.id not in colliding_raw_ids:
-                    remapped_ids[proposal.id] = dup.id
-                remapped_ids[safe_id] = dup.id
-                dup_effective_status = effective_status
-
-                if _proposal_has_new_evidence(dup, proposal, validated_arts, dup_effective_status):
-                    _apply_update_to_existing(
-                        kg,
-                        dup,
-                        proposal,
-                        validated_arts,
-                        effective_status=dup_effective_status,
-                        state=cur_state,
-                        conventions_sha256=conv_sha,
-                        report=report,
-                    expected_hashes=expected_hashes,
-                    edges_by_source=edges_by_source,
-                    )
-                    refreshed = kg.get_node(dup.id)
-                    if refreshed is not None:
-                        nodes_by_id[dup.id] = refreshed
+            # 3. Process validated edges (add or remove; protect human-edited sources via Knowledge PRs)
+            existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
+                (e.source, e.target, e.kind) for e in kg.list_edges()
+            }
+            created_or_updated = set(report.created_claims) | set(report.updated_claims)
+            protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
+            superseded_targets: set[str] = set()
+            for edge_prop in delta.new_edges:
+                if edge_prop.source in colliding_raw_ids or edge_prop.target in colliding_raw_ids:
                     report.warnings.append(
-                        f"Deduplicated new claim '{safe_id}' into '{dup.id}' "
-                        f"(Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f}) and routed new evidence through update path"
+                        f"Ambiguous edge reference involving colliding in-pass ID "
+                        f"({edge_prop.source} -[{edge_prop.kind.value}]-> {edge_prop.target}); "
+                        f"resolved to {remapped_ids.get(edge_prop.source, edge_prop.source)} -> "
+                        f"{remapped_ids.get(edge_prop.target, edge_prop.target)}"
                     )
-                else:
-                    report.warnings.append(
-                        f"Deduplicated new claim '{safe_id}' (Jaccard >= {JACCARD_DEDUP_THRESHOLD:.2f} with '{dup.id}')"
-                    )
-                continue
-
-            title = proposal.title.strip() or (
-                proposal.statement.strip().splitlines()[0][:80]
-                if proposal.statement.strip()
-                else safe_id
-            )
-            new_node = ClaimNode(
-                id=safe_id,
-                kind=proposal.kind,
-                title=title,
-                summary=proposal.summary.strip(),
-                statement=proposal.statement.strip(),
-                status=effective_status,
-                priority=proposal.priority,
-                priority_rationale=proposal.priority_rationale.strip(),
-                spine_order=proposal.spine_order,
-                regime=dict(proposal.regime),
-                artifacts=validated_arts,
-                tags=_dedupe_ordered(proposal.tags),
-                conventions_sha256=conv_sha,
-                curated_by="curator",
-                user_locked=False,
-                cluster=proposal.cluster,
-            )
-            saved = kg.upsert_node(new_node, actor="curator", expected_markdown_sha256="absent")
-            expected_hashes[saved.id] = hashlib.sha256(render_claim_markdown(saved, []).encode()).hexdigest()
-            cur_state.curator_last_semantic_sha256[saved.id] = saved.semantic_sha256()
-            nodes_by_id[saved.id] = saved
-            created_in_this_pass.add(saved.id)
-            report.created_claims.append(saved.id)
-
-        # 2. Process update_claims (enforcing Sacred Human-Edit & Trust Boundary!)
-        for raw_proposal in delta.update_claims:
-            proposal = _sanitize_proposal_latex(raw_proposal)
-            if proposal.id in colliding_raw_ids:
-                report.warnings.append(
-                    f"Ambiguous update_claims reference to colliding in-pass ID '{proposal.id}'; "
-                    f"resolved to '{remapped_ids.get(proposal.id, proposal.id)}'"
-                )
-            target_id = remapped_ids.get(proposal.id, proposal.id)
-            existing = nodes_by_id.get(target_id)
-            if existing is None:
-                report.warnings.append(
-                    f"Skipped update_claims entry for unknown claim '{proposal.id}'"
-                )
-                continue
-
-            validated_arts, stripped = _validate_artifacts_for_claim(
-                root, existing.id, proposal.artifacts, known_run_ids, report.warnings
-            )
-            report.stripped_artifacts += stripped
-            is_substantive_content_edit = bool(
-                proposal.append_statement.strip()
-                or (
-                    proposal.statement.strip()
-                    and proposal.statement.strip() != existing.statement.strip()
-                )
-                or (
-                    proposal.summary.strip()
-                    and proposal.summary.strip() != existing.summary.strip()
-                )
-            )
-            is_retirement_edit = (
-                proposal.priority == ClaimPriority.ARCHIVED
-                or proposal.status
-                in {
-                    EpistemicStatus.SUPERSEDED,
-                    EpistemicStatus.REFUTED,
-                    EpistemicStatus.QUARANTINED,
-                }
-            )
-            if (
-                not validated_arts
-                and is_substantive_content_edit
-                and not is_retirement_edit
-                and eff_evidence is not None
-                and len(eff_evidence.lab_notes) == 1
-            ):
-                sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
-                if sole_note_rel is not None:
-                    already_linked = any(
-                        (resolve_workspace_file(root, a.file) or a.file) == sole_note_rel
-                        for a in existing.artifacts
-                        if a.file
-                    )
-                    if not already_linked:
-                        validated_arts = _merge_artifacts(
-                            validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
-                        )
-            selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
-            if selected is not None:
-                promoted_rel = promote_receipt_to_tracked(root, selected)
-                validated_arts = [
-                    a
-                    for a in validated_arts
-                    if not (
-                        a.file
-                        and is_receipt_artifact_path(a.file)
-                        and Path(a.file).stem == selected.receipt_id
-                    )
-                ]
-                validated_arts = _merge_artifacts(
-                    validated_arts,
-                    [
-                        ArtifactRef(
-                            file=promoted_rel,
-                            run_id=selected.run_id,
-                            role="verification_receipt",
-                        )
-                    ],
-                )
-
-            effective_status = proposal.status
-            if effective_status == EpistemicStatus.ACCEPTED:
-                effective_status = EpistemicStatus.DRAFT
-                if proposal.kind == ClaimKind.QUESTION:
-                    report.warnings.append(
-                        f"Downgraded update to question '{existing.id}' from accepted to draft: questions cannot be accepted"
-                    )
-                else:
-                    report.warnings.append(
-                        f"Downgraded update to claim '{existing.id}' from accepted to draft: only the researcher accepts claims"
-                    )
-
-            _apply_update_to_existing(
-                kg,
-                existing,
-                proposal,
-                validated_arts,
-                effective_status=effective_status,
-                state=cur_state,
-                conventions_sha256=conv_sha,
-                report=report,
-                expected_hashes=expected_hashes,
-                edges_by_source=edges_by_source,
-            )
-            refreshed = kg.get_node(existing.id)
-            if refreshed is not None:
-                nodes_by_id[existing.id] = refreshed
-
-        # 3. Process validated edges (add or remove; protect human-edited sources via Knowledge PRs)
-        existing_edge_keys: set[tuple[str, str, EdgeKind]] = {
-            (e.source, e.target, e.kind) for e in kg.list_edges()
-        }
-        created_or_updated = set(report.created_claims) | set(report.updated_claims)
-        protected_edge_ops: dict[str, list[dict[str, Any]]] = {}
-        superseded_targets: set[str] = set()
-        for edge_prop in delta.new_edges:
-            if edge_prop.source in colliding_raw_ids or edge_prop.target in colliding_raw_ids:
-                report.warnings.append(
-                    f"Ambiguous edge reference involving colliding in-pass ID "
-                    f"({edge_prop.source} -[{edge_prop.kind.value}]-> {edge_prop.target}); "
-                    f"resolved to {remapped_ids.get(edge_prop.source, edge_prop.source)} -> "
-                    f"{remapped_ids.get(edge_prop.target, edge_prop.target)}"
-                )
-            src = remapped_ids.get(edge_prop.source, edge_prop.source)
-            tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
-            if src == tgt:
-                report.warnings.append(f"Skipped self-loop edge on claim '{src}'")
-                continue
-            if src not in nodes_by_id or tgt not in nodes_by_id:
-                report.warnings.append(
-                    f"Skipped edge {src} -[{edge_prop.kind.value}]-> {tgt}: missing endpoint"
-                )
-                continue
-            edge_key = (src, tgt, edge_prop.kind)
-            if edge_prop.remove:
-                if edge_key not in existing_edge_keys:
+                src = remapped_ids.get(edge_prop.source, edge_prop.source)
+                tgt = remapped_ids.get(edge_prop.target, edge_prop.target)
+                if src == tgt:
+                    report.warnings.append(f"Skipped self-loop edge on claim '{src}'")
                     continue
+                if src not in nodes_by_id or tgt not in nodes_by_id:
+                    report.warnings.append(
+                        f"Skipped edge {src} -[{edge_prop.kind.value}]-> {tgt}: missing endpoint"
+                    )
+                    continue
+                edge_key = (src, tgt, edge_prop.kind)
+                if edge_prop.remove:
+                    if edge_key not in existing_edge_keys:
+                        continue
+                    if src not in created_or_updated:
+                        is_prot, _ = is_claim_protected(
+                            nodes_by_id[src], cur_state.curator_last_semantic_sha256
+                        )
+                        if is_prot:
+                            protected_edge_ops.setdefault(src, []).append(
+                                {
+                                    "op": "remove_edge",
+                                    "source": src,
+                                    "target": tgt,
+                                    "kind": edge_prop.kind.value,
+                                }
+                            )
+                            existing_edge_keys.discard(edge_key)
+                            continue
+                    try:
+                        kg.remove_edge(
+                            src,
+                            tgt,
+                            edge_prop.kind,
+                            actor="curator",
+                            expected_markdown_sha256=expected_hashes.get(src) or "absent",
+                        )
+                    except KeyError as exc:
+                        report.warnings.append(
+                            f"Skipped remove_edge {src} -[{edge_prop.kind.value}]-> {tgt}: {exc}"
+                        )
+                        continue
+                    expected_hashes.update(kg._current_disk_hashes([src]))
+                    existing_edge_keys.discard(edge_key)
+                    report.removed_edges += 1
+                    continue
+
+                if edge_key in existing_edge_keys:
+                    continue
+                clean_edge_note = normalize_double_escaped_latex(
+                    normalize_prose_escapes(edge_prop.note, single_line=True)
+                )
                 if src not in created_or_updated:
                     is_prot, _ = is_claim_protected(
                         nodes_by_id[src], cur_state.curator_last_semantic_sha256
@@ -2333,116 +2472,105 @@ def apply_curation_delta(
                     if is_prot:
                         protected_edge_ops.setdefault(src, []).append(
                             {
-                                "op": "remove_edge",
+                                "op": "add_edge",
                                 "source": src,
                                 "target": tgt,
                                 "kind": edge_prop.kind.value,
+                                "valence": float(edge_prop.valence),
+                                "note": clean_edge_note,
                             }
                         )
-                        existing_edge_keys.discard(edge_key)
+                        existing_edge_keys.add(edge_key)
                         continue
-                kg.remove_edge(src, tgt, edge_prop.kind, actor="curator")
-                source_edges = [
-                    e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key
-                ]
-                edges_by_source[src] = source_edges
-                expected_hashes[src] = hashlib.sha256(
-                    render_claim_markdown(nodes_by_id[src], source_edges).encode()
-                ).hexdigest()
-                existing_edge_keys.discard(edge_key)
-                report.removed_edges += 1
-                continue
-
-            if edge_key in existing_edge_keys:
-                continue
-            clean_edge_note = normalize_double_escaped_latex(
-                normalize_prose_escapes(edge_prop.note, single_line=True)
-            )
-            if src not in created_or_updated:
-                is_prot, _ = is_claim_protected(
-                    nodes_by_id[src], cur_state.curator_last_semantic_sha256
-                )
-                if is_prot:
-                    protected_edge_ops.setdefault(src, []).append(
-                        {
-                            "op": "add_edge",
-                            "source": src,
-                            "target": tgt,
-                            "kind": edge_prop.kind.value,
-                            "valence": float(edge_prop.valence),
-                            "note": clean_edge_note,
-                        }
-                    )
-                    existing_edge_keys.add(edge_key)
-                    continue
-            edge = KnowledgeEdge(
+                edge = KnowledgeEdge(
                     source=src,
                     target=tgt,
                     kind=edge_prop.kind,
                     valence=float(edge_prop.valence),
                     note=clean_edge_note,
                 )
-            kg.add_edge(edge, actor="curator", expected_markdown_sha256=expected_hashes.get(src) or "absent")
-            source_edges = [e for e in edges_by_source.get(src, []) if (e.source, e.target, e.kind) != edge_key]
-            source_edges.append(edge)
-            edges_by_source[src] = source_edges
-            expected_hashes[src] = hashlib.sha256(render_claim_markdown(nodes_by_id[src], source_edges).encode()).hexdigest()
-            existing_edge_keys.add(edge_key)
-            report.created_edges += 1
-            if edge_prop.kind == EdgeKind.SUPERSEDES:
-                superseded_targets.add(tgt)
+                try:
+                    kg.add_edge(
+                        edge,
+                        actor="curator",
+                        expected_markdown_sha256=expected_hashes.get(src) or "absent",
+                    )
+                except KeyError as exc:
+                    report.warnings.append(
+                        f"Skipped add_edge {src} -[{edge_prop.kind.value}]-> {tgt}: {exc}"
+                    )
+                    continue
+                expected_hashes.update(kg._current_disk_hashes([src]))
+                existing_edge_keys.add(edge_key)
+                report.created_edges += 1
+                if edge_prop.kind == EdgeKind.SUPERSEDES:
+                    superseded_targets.add(tgt)
 
-        # Auto-retire unprotected targets superseded by a newly added `supersedes` edge
-        for tgt_id in sorted(superseded_targets):
-            tgt_node = nodes_by_id.get(tgt_id)
-            if tgt_node is None or tgt_node.status in {
-                EpistemicStatus.SUPERSEDED,
-                EpistemicStatus.REFUTED,
-                EpistemicStatus.QUARANTINED,
-            }:
-                continue
-            is_prot, _ = is_claim_protected(tgt_node, cur_state.curator_last_semantic_sha256)
-            if is_prot:
-                protected_edge_ops.setdefault(tgt_id, []).append(
-                    {
-                        "op": "update_node",
-                        "node_id": tgt_id,
-                        "fields": {
-                            "status": EpistemicStatus.SUPERSEDED.value,
-                            "priority": ClaimPriority.ARCHIVED.value,
-                        },
+            # Auto-retire unprotected targets superseded by a newly added `supersedes` edge
+            for tgt_id in sorted(superseded_targets):
+                tgt_node = nodes_by_id.get(tgt_id)
+                if tgt_node is None or tgt_node.status in {
+                    EpistemicStatus.SUPERSEDED,
+                    EpistemicStatus.REFUTED,
+                    EpistemicStatus.QUARANTINED,
+                }:
+                    continue
+                is_prot, _ = is_claim_protected(tgt_node, cur_state.curator_last_semantic_sha256)
+                if is_prot:
+                    protected_edge_ops.setdefault(tgt_id, []).append(
+                        {
+                            "op": "update_node",
+                            "node_id": tgt_id,
+                            "fields": {
+                                "status": EpistemicStatus.SUPERSEDED.value,
+                                "priority": ClaimPriority.ARCHIVED.value,
+                            },
+                        }
+                    )
+                    continue
+                retired = tgt_node.model_copy(
+                    update={
+                        "status": EpistemicStatus.SUPERSEDED,
+                        "priority": ClaimPriority.ARCHIVED,
+                        "curated_by": "curator",
                     }
                 )
-                continue
-            retired = tgt_node.model_copy(
-                update={
-                    "status": EpistemicStatus.SUPERSEDED,
-                    "priority": ClaimPriority.ARCHIVED,
-                    "curated_by": "curator",
-                }
-            )
-            saved_retired = kg.upsert_node(
-                retired,
-                actor="curator",
-                expected_markdown_sha256=expected_hashes.get(tgt_id) or "absent",
-            )
-            expected_hashes[tgt_id] = hashlib.sha256(
-                render_claim_markdown(saved_retired, edges_by_source.get(tgt_id, [])).encode()
-            ).hexdigest()
-            cur_state.curator_last_semantic_sha256[tgt_id] = saved_retired.semantic_sha256()
-            nodes_by_id[tgt_id] = saved_retired
-            if tgt_id not in report.updated_claims:
-                report.updated_claims.append(tgt_id)
+                saved_retired = kg.upsert_node(
+                    retired,
+                    actor="curator",
+                    expected_markdown_sha256=expected_hashes.get(tgt_id) or "absent",
+                )
+                expected_hashes.update(kg._current_disk_hashes([tgt_id]))
+                cur_state.curator_last_semantic_sha256[tgt_id] = saved_retired.semantic_sha256()
+                nodes_by_id[tgt_id] = saved_retired
+                if tgt_id not in report.updated_claims:
+                    report.updated_claims.append(tgt_id)
 
-        for prot_src, ops in protected_edge_ops.items():
-            pr = kg.propose_refactor(
-                title=f"Curator proposed graph update for protected claim {prot_src}",
-                rationale=(
-                    f"Background curator proposed edge or status updates touching protected claim '{prot_src}'."
-                ),
-                operations=ops,
-            )
-            report.proposals_created.append(pr.proposal_id)
+            for prot_src, ops in protected_edge_ops.items():
+                pr = kg.propose_refactor(
+                    title=f"Curator proposed graph update for protected claim {prot_src}",
+                    rationale=(
+                        f"Background curator proposed edge or status updates touching protected claim '{prot_src}'."
+                    ),
+                    operations=ops,
+                )
+                report.proposals_created.append(pr.proposal_id)
+        except Exception:
+            written_ids = set(report.created_claims) | set(report.updated_claims)
+            written_watermarks = {
+                cid: cur_state.curator_last_semantic_sha256[cid]
+                for cid in written_ids
+                if cid in cur_state.curator_last_semantic_sha256
+            }
+            if written_watermarks:
+                with contextlib.suppress(Exception):
+                    update_curator_watermarks(
+                        root,
+                        updates=written_watermarks,
+                        create_if_missing=True,
+                        state_path=resolved_state_path,
+                    )
+            raise
 
         # 4. Persist updated CuratorState atomically
         _update_and_save_state(
@@ -2479,13 +2607,9 @@ def _update_and_save_state(
             [*state.last_receipt_ids, *stage_a.observed_receipt_ids]
         )
     else:
-        curatable_runs = [
-            r
-            for r in workspace_runs
-            if r.status not in {RunStatus.PLANNED, RunStatus.RUNNING, RunStatus.CANCELLED}
-        ]
+        curatable_runs = [r for r in workspace_runs if _is_curatable_run(r)]
         state.last_run_ids = _dedupe_ordered(
-            [*state.last_run_ids, *(r.run_id for r in curatable_runs)]
+            [*state.last_run_ids, *(_run_watermark_key(r) for r in curatable_runs)]
         )
         state.last_receipt_ids = _dedupe_ordered(
             [*state.last_receipt_ids, *(r.receipt_id for r in passing_receipts)]

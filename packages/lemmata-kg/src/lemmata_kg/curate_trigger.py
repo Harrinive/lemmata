@@ -20,6 +20,7 @@ from lemmata_core.config import (
     load_lemmata_config,
     workspace_config_path,
 )
+from lemmata_core.paths import file_lock
 from lemmata_core.telemetry import emit_trace
 
 from lemmata_kg.curator import BackgroundKnowledgeCurator, CurationReport
@@ -31,6 +32,8 @@ except ImportError:  # pragma: no cover - non-POSIX fallback
     fcntl = None  # type: ignore[assignment]
 
 _WORKER_LOCK_REL = f"{LOCAL_STATE_DIR}/curator_worker.lock"
+_WORKER_LOG_REL = f"{LOCAL_STATE_DIR}/curator_worker.log"
+_WORKER_LOG_MAX_BYTES = 2 * 1024 * 1024
 _DEBOUNCE_REL = f"{LOCAL_STATE_DIR}/curator_debounce.json"
 _DISABLE_ENV = "LEMMATA_DISABLE_AUTO_CURATE"
 
@@ -67,13 +70,36 @@ def _is_worker_lock_held(root: Path) -> bool:
 
 
 def _write_debounce_deadline(root: Path, *, due_epoch: float, reason: str) -> None:
-    payload = {
-        "schema_version": 1,
-        "due_epoch": round(float(due_epoch), 3),
-        "reason": reason,
-        "updated_at": _utc_now_iso(),
-    }
-    _atomic_write_text(_debounce_path(root), json.dumps(payload, indent=2) + "\n")
+    path = _debounce_path(root)
+    with file_lock(path):
+        existing: dict[str, Any] = {}
+        if path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = dict(raw)
+        existing.update(
+            {
+                "schema_version": 1,
+                "due_epoch": round(float(due_epoch), 3),
+                "reason": reason,
+                "updated_at": _utc_now_iso(),
+            }
+        )
+        _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
+
+
+def _update_debounce_status(root: Path, **fields: Any) -> None:
+    path = _debounce_path(root)
+    with contextlib.suppress(OSError), file_lock(path):
+        existing: dict[str, Any] = {"schema_version": 1}
+        if path.is_file():
+            with contextlib.suppress(OSError, json.JSONDecodeError):
+                raw = json.loads(path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    existing = dict(raw)
+        existing.update(fields)
+        _atomic_write_text(path, json.dumps(existing, indent=2) + "\n")
 
 
 def _read_debounce_due_epoch(root: Path) -> float | None:
@@ -91,15 +117,32 @@ def _read_debounce_due_epoch(root: Path) -> float | None:
 
 
 def _default_spawn_detached(cmd: list[str], cwd: Path) -> subprocess.Popen[bytes]:
-    return subprocess.Popen(
-        cmd,
-        cwd=str(cwd),
-        stdin=subprocess.DEVNULL,
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-        start_new_session=True,
-        close_fds=True,
-    )
+    log_path = cwd / _WORKER_LOG_REL
+    log_fh = None
+    out_target: Any = subprocess.DEVNULL
+    try:
+        try:
+            log_path.parent.mkdir(parents=True, exist_ok=True)
+            if log_path.is_file() and log_path.stat().st_size > _WORKER_LOG_MAX_BYTES:
+                with contextlib.suppress(OSError):
+                    os.replace(log_path, log_path.with_suffix(".log.1"))
+            log_fh = log_path.open("ab")
+            out_target = log_fh
+        except OSError:
+            out_target = subprocess.DEVNULL
+        return subprocess.Popen(
+            cmd,
+            cwd=str(cwd),
+            stdin=subprocess.DEVNULL,
+            stdout=out_target,
+            stderr=out_target,
+            start_new_session=True,
+            close_fds=True,
+        )
+    finally:
+        if log_fh is not None:
+            with contextlib.suppress(OSError):
+                log_fh.close()
 
 
 def trigger_async_curation(
@@ -183,7 +226,7 @@ def run_debounced_curation_worker(
             except BlockingIOError:
                 return None
 
-        if wait_debounce:
+        def _wait_until_due() -> None:
             started_wait = time.monotonic()
             while True:
                 due = _read_debounce_due_epoch(root)
@@ -196,29 +239,68 @@ def run_debounced_curation_worker(
                     break
                 time.sleep(min(0.25, remaining))
 
-        t0 = time.perf_counter()
-        if curator_factory is not None:
-            curator = curator_factory(root)
-        else:
-            cfg = load_lemmata_config(workspace_config_path(root)).curator
-            updates: dict[str, Any] = {}
-            if backend:
-                updates["backend"] = backend
-            if model:
-                updates["model"] = model
-            eff_cfg = (
-                CuratorConfig.model_validate({**cfg.model_dump(), **updates}) if updates else cfg
-            )
-            if timeout_seconds is not None:
-                if timeout_seconds <= 0:
-                    raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds!r}")
-                curator = BackgroundKnowledgeCurator(
-                    root, config=eff_cfg, timeout_seconds=timeout_seconds
-                )
-            else:
-                curator = BackgroundKnowledgeCurator(root, config=eff_cfg)
+        if wait_debounce:
+            _wait_until_due()
 
-        report = curator.curate(force=force)
+        t0 = time.perf_counter()
+        try:
+            if curator_factory is not None:
+                curator = curator_factory(root)
+            else:
+                cfg = load_lemmata_config(workspace_config_path(root)).curator
+                updates: dict[str, Any] = {}
+                if backend:
+                    updates["backend"] = backend
+                if model:
+                    updates["model"] = model
+                eff_cfg = (
+                    CuratorConfig.model_validate({**cfg.model_dump(), **updates}) if updates else cfg
+                )
+                if timeout_seconds is not None:
+                    if timeout_seconds <= 0:
+                        raise ValueError(f"timeout_seconds must be positive, got {timeout_seconds!r}")
+                    curator = BackgroundKnowledgeCurator(
+                        root, config=eff_cfg, timeout_seconds=timeout_seconds
+                    )
+                else:
+                    curator = BackgroundKnowledgeCurator(root, config=eff_cfg)
+
+            pass_started_epoch = time.time()
+            report = curator.curate(force=force)
+            # Run at most one bounded trailing pass when a new milestone arrived mid-curation.
+            if wait_debounce:
+                trailing_due = _read_debounce_due_epoch(root)
+                if trailing_due is not None and trailing_due > pass_started_epoch:
+                    _wait_until_due()
+                    report = curator.curate(force=force)
+        except Exception as exc:
+            _update_debounce_status(
+                root,
+                last_worker_status="error",
+                last_worker_finished_at=_utc_now_iso(),
+                last_worker_created_claims=0,
+                last_worker_updated_claims=0,
+                last_worker_skip_reason="",
+                last_worker_error=f"{type(exc).__name__}: {str(exc)[:400]}",
+            )
+            emit_trace(
+                "curator",
+                "curator.cli_pass",
+                "error",
+                duration_ms=(time.perf_counter() - t0) * 1000.0,
+                workspace=str(root),
+                detail={"error": f"{type(exc).__name__}: {str(exc)[:300]}"},
+            )
+            raise
+        _update_debounce_status(
+            root,
+            last_worker_status="skipped" if report.skipped else "ok",
+            last_worker_finished_at=_utc_now_iso(),
+            last_worker_created_claims=len(report.created_claims),
+            last_worker_updated_claims=len(report.updated_claims),
+            last_worker_skip_reason=report.skip_reason,
+            last_worker_error="",
+        )
         emit_trace(
             "curator",
             "curator.cli_pass",

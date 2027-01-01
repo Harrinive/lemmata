@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import sys
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +17,8 @@ from lemmata_cli.plugins_installer import install_antigravity_plugin
 from lemmata_cli.scaffolder import init_physics_project
 from lemmata_core import (
     CuratorConfig,
+    HostProfile,
+    load_backtracks,
     load_lemmata_config,
     save_lemmata_config,
     workspace_config_path,
@@ -49,6 +52,21 @@ class SandboxLayout:
     workspace_dir: Path
     env: dict[str, str]
     plugin_dir: Path | None = None
+    agy_bin: str = "agy"
+
+
+def resolve_agy_bin(env: Mapping[str, str] | None = None) -> str:
+    """Resolve the `agy` binary before stripping Lemmata entries from baseline PATH."""
+    src_env = os.environ if env is None else env
+    override = str(src_env.get("AGY_BIN") or "").strip()
+    if override:
+        expanded = os.path.expanduser(override)
+        if os.sep in expanded or (os.altsep and os.altsep in expanded):
+            return os.path.abspath(expanded)
+        found_override = shutil.which(expanded, path=src_env.get("PATH"))
+        return os.path.abspath(found_override) if found_override else expanded
+    found = shutil.which("agy", path=src_env.get("PATH"))
+    return os.path.abspath(found) if found else "agy"
 
 
 def resolve_benchmarks_root(override: Path | None = None) -> Path:
@@ -204,6 +222,7 @@ def prepare_sandbox(
     curator_model: str = "gemini-4-neon-medium",
     figure_polish_mode: Literal["off", "on_lint", "always"] = "always",
     cpu_threads: int = 8,
+    slurm_host_profile: HostProfile | None = None,
 ) -> SandboxLayout:
     """Create a fresh isolated sandbox for either `baseline` or `lemmata`."""
     workspace = sandbox_dir.expanduser().resolve()
@@ -223,6 +242,7 @@ def prepare_sandbox(
             shutil.copy2(src_path, dst)
 
     env = dict(os.environ)
+    resolved_agy_bin = resolve_agy_bin(env)
     for key in _STRIPPED_ENV_KEYS:
         env.pop(key, None)
 
@@ -235,7 +255,7 @@ def prepare_sandbox(
     env["LANG"] = "C.UTF-8"
     env["LC_ALL"] = "C.UTF-8"
 
-    mpl_dir = workspace.parent / f".mplconfig-{arm}"
+    mpl_dir = workspace.parent / f".mplconfig-{workspace.name}"
     mpl_dir.mkdir(parents=True, exist_ok=True)
     env["MPLCONFIGDIR"] = str(mpl_dir)
 
@@ -255,18 +275,21 @@ def prepare_sandbox(
         init_physics_project(workspace, domain=domain)
         cfg_path = workspace_config_path(workspace)
         cfg = load_lemmata_config(cfg_path)
-        cfg = cfg.model_copy(
-            update={
-                "curator": CuratorConfig(
-                    backend="agy_cli",
-                    model=curator_model,
-                    reasoning_effort="medium",
-                    debounce_seconds=8.0,
-                    trigger_on_milestones=True,
-                    figure_polish_mode=figure_polish_mode,
-                )
-            }
-        )
+        updates: dict[str, Any] = {
+            "curator": CuratorConfig(
+                backend="agy_cli",
+                model=curator_model,
+                reasoning_effort="medium",
+                debounce_seconds=8.0,
+                trigger_on_milestones=True,
+                figure_polish_mode=figure_polish_mode,
+            )
+        }
+        if slurm_host_profile is not None:
+            merged_hosts = dict(cfg.hosts)
+            merged_hosts[slurm_host_profile.name] = slurm_host_profile
+            updates["hosts"] = merged_hosts
+        cfg = cfg.model_copy(update=updates)
         save_lemmata_config(cfg, cfg_path)
         plugin_dir = _install_workspace_lemmata_plugin(workspace, repo_root)
         venv_bin = repo_root / ".venv" / "bin"
@@ -287,6 +310,7 @@ def prepare_sandbox(
         workspace_dir=workspace,
         env=env,
         plugin_dir=plugin_dir,
+        agy_bin=resolved_agy_bin,
     )
 
 
@@ -329,6 +353,10 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
     fig_lines = [ln for ln in figs_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()] if figs_jsonl.is_file() else []
     bt_path = lemmata_dir / "BACKTRACKS.md"
     bt_bytes = bt_path.stat().st_size if bt_path.is_file() else 0
+    bt_entries = 0
+    if bt_path.is_file():
+        with contextlib.suppress(Exception):
+            bt_entries = len(load_backtracks(bt_path))
 
     figures_on_disk = discover_workspace_figures(workspace_dir)
 
@@ -347,6 +375,7 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
         "figure_registry_count": len(fig_lines),
         "figures_on_disk": figures_on_disk,
         "backtracks_bytes": bt_bytes,
+        "backtrack_entry_count": bt_entries,
     }
 
     if include_audit:
