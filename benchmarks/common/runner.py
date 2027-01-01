@@ -24,6 +24,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal
 
+from lemmata_core import HostProfile
+
 from benchmarks.adapters.openphysics import OpenPhysicsAdapter
 from benchmarks.common.agy_runner import DEFAULT_AGY_MODEL, run_agy
 from benchmarks.common.sandbox import (
@@ -121,7 +123,7 @@ def _copy_lemmata_snapshot(workspace: Path, dest_dir: Path) -> None:
         shutil.copytree(src_lemmata, dest_dir / "lemmata", dirs_exist_ok=True)
     dot_lemmata = workspace / ".lemmata"
     if dot_lemmata.is_dir():
-        for fname in ("events.jsonl", "kg_curator_state.json", "curator_debounce.json"):
+        for fname in ("events.jsonl", "kg_curator_state.json", "curator_debounce.json", "curator_worker.log"):
             src_dot = dot_lemmata / fname
             if src_dot.is_file():
                 (dest_dir / "dot_lemmata").mkdir(parents=True, exist_ok=True)
@@ -254,6 +256,39 @@ def _run_post_turn_lemmata_passes(
     }
 
 
+def _sanitize_seed(seed: str | None) -> str | None:
+    if seed is None:
+        return None
+    cleaned = re.sub(r"[^A-Za-z0-9_-]+", "", str(seed).strip())
+    if not cleaned:
+        raise ValueError(f"Invalid --seed value: {seed!r}")
+    return cleaned
+
+
+def _cleanup_slurm_jobs(*, slurm_host: str, slurm_user: str | None, run_tag: str) -> None:
+    if not slurm_host or not run_tag:
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", slurm_host):
+        return
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", run_tag):
+        return
+    user_flag = f"-u {slurm_user}" if (slurm_user and re.fullmatch(r"[A-Za-z0-9_.-]+", slurm_user)) else "-u $USER"
+    remote_cmd = (
+        f"squeue -h -o '%i %j' {user_flag} | "
+        f"awk -v p='{run_tag}' 'index($2, p)==1 {{print $1}}' | "
+        "xargs -r scancel"
+    )
+    with contextlib.suppress(Exception):
+        subprocess.run(
+            ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=10", slurm_host, remote_cmd],
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=25.0,
+            check=False,
+        )
+
+
 def run_openphysics_arm(
     *,
     task_id: str,
@@ -268,27 +303,76 @@ def run_openphysics_arm(
     cpu_threads: int = 8,
     figure_polish_mode: Literal["off", "on_lint", "always"] = "always",
     skip_post_passes: bool = False,
+    seed: str | None = None,
+    slurm_host: str | None = None,
+    slurm_account: str | None = None,
+    slurm_partition: str | None = None,
+    slurm_scratch: str | None = None,
+    slurm_user: str | None = None,
 ) -> dict[str, Any]:
     """Run one arm (`baseline` or `lemmata`) of an OpenPhysics-Bench task end to end."""
     dirs = ensure_external_dirs(benchmarks_root)
-    adapter = OpenPhysicsAdapter(python_bin=opb_python)
-    task = adapter.load_tasks(dataset_dir, [task_id], timeout_s=timeout_s, cpu_threads=cpu_threads)[0]
+    safe_seed = _sanitize_seed(seed)
+    arm_subdir = f"{arm}-s{safe_seed}" if safe_seed is not None else arm
 
-    arm_out_dir = dirs["runs"] / run_id / task_id / arm
+    slurm_config: dict[str, str] | None = None
+    slurm_profile: HostProfile | None = None
+    run_tag = ""
+    if slurm_host:
+        short_task = re.sub(r"[^A-Za-z0-9-]+", "", task_id)[:10]
+        run_tag = f"opb-{short_task}-{arm[0]}-{os.getpid()}"
+        if safe_seed is not None:
+            run_tag = f"{run_tag}-s{safe_seed[:6]}"
+        slurm_config = {
+            "host": slurm_host,
+            "account": slurm_account or "",
+            "partition": slurm_partition or "short",
+            "scratch": slurm_scratch or "/scratch",
+            "run_tag": run_tag,
+        }
+        slurm_profile = HostProfile(
+            name=slurm_host,
+            ssh_alias=slurm_host,
+            role="compute_cluster",
+            scheduler="slurm",
+            scratch_root=slurm_scratch or None,
+            default_account=slurm_account or None,
+            default_partition=slurm_partition or None,
+            notes=f"Benchmark Slurm job prefix: {run_tag}",
+        )
+
+    adapter = OpenPhysicsAdapter(python_bin=opb_python)
+    task = adapter.load_tasks(
+        dataset_dir,
+        [task_id],
+        timeout_s=timeout_s,
+        cpu_threads=cpu_threads,
+        slurm_config=slurm_config,
+    )[0]
+
+    arm_out_dir = dirs["runs"] / run_id / task_id / arm_subdir
     arm_out_dir.mkdir(parents=True, exist_ok=True)
     status_path = arm_out_dir / "status.json"
-    sandbox_dir = dirs["sandboxes"] / run_id / task_id / arm
+    sandbox_dir = dirs["sandboxes"] / run_id / task_id / arm_subdir
+
+    status_base: dict[str, Any] = {
+        "run_id": run_id,
+        "task_id": task_id,
+        "arm": arm,
+        "model": model,
+        "host": os.uname().nodename,
+        "pid": os.getpid(),
+    }
+    if safe_seed is not None:
+        status_base["seed"] = safe_seed
+    if run_tag:
+        status_base["slurm_run_tag"] = run_tag
 
     _write_json(
         status_path,
         {
             "state": "preparing",
-            "run_id": run_id,
-            "task_id": task_id,
-            "arm": arm,
-            "model": model,
-            "host": os.uname().nodename,
-            "pid": os.getpid(),
+            **status_base,
             "started_at": _utc_stamp(),
         },
     )
@@ -303,6 +387,7 @@ def run_openphysics_arm(
         curator_model=curator_model,
         figure_polish_mode=figure_polish_mode,
         cpu_threads=cpu_threads,
+        slurm_host_profile=slurm_profile,
     )
     (arm_out_dir / "prompt.md").write_text(task.prompt, encoding="utf-8")
 
@@ -310,12 +395,7 @@ def run_openphysics_arm(
         status_path,
         {
             "state": "running",
-            "run_id": run_id,
-            "task_id": task_id,
-            "arm": arm,
-            "model": model,
-            "host": os.uname().nodename,
-            "pid": os.getpid(),
+            **status_base,
             "workspace_dir": str(layout.workspace_dir),
             "timeout_s": timeout_s,
             "started_at": _utc_stamp(),
@@ -325,16 +405,21 @@ def run_openphysics_arm(
     stdout_path = arm_out_dir / "stdout.jsonl"
     stderr_path = arm_out_dir / "stderr.log"
     reply_path = arm_out_dir / "reply.txt"
-    res = run_agy(
-        task.prompt,
-        cwd=layout.workspace_dir,
-        env=layout.env,
-        model=model,
-        timeout_s=timeout_s,
-        no_server=no_server,
-        stdout_path=stdout_path,
-        stderr_path=stderr_path,
-    )
+    try:
+        res = run_agy(
+            task.prompt,
+            cwd=layout.workspace_dir,
+            env=layout.env,
+            model=model,
+            timeout_s=timeout_s,
+            no_server=no_server,
+            agy_bin=layout.agy_bin,
+            stdout_path=stdout_path,
+            stderr_path=stderr_path,
+        )
+    finally:
+        if slurm_host and run_tag:
+            _cleanup_slurm_jobs(slurm_host=slurm_host, slurm_user=slurm_user, run_tag=run_tag)
     reply_path.write_text(res.assistant_text, encoding="utf-8")
 
     _write_json(
@@ -400,6 +485,8 @@ def run_openphysics_arm(
         "suite": "openphysics",
         "task_id": task_id,
         "arm": arm,
+        "seed": safe_seed,
+        "slurm_run_tag": run_tag or None,
         "host": os.uname().nodename,
         "model": model,
         "reported_model": res.reported_model,
@@ -477,6 +564,7 @@ def run_smoke_test(
             model=model,
             timeout_s=timeout_s,
             no_server=no_server,
+            agy_bin=layout.agy_bin,
         )
         arm_dir = run_out_dir / arm
         arm_dir.mkdir(parents=True, exist_ok=True)
@@ -571,6 +659,12 @@ def main(argv: list[str] | None = None) -> int:
         help="Figure Presenter polish mode for Arm B (default: always).",
     )
     parser.add_argument("--skip-post-passes", action="store_true", help="Skip post-turn curate/polish passes.")
+    parser.add_argument("--seed", default=None, help="Optional replicate seed suffix (namespaces output/sandbox dirs).")
+    parser.add_argument("--slurm-host", default=None, help="Optional SSH alias for symmetric remote Slurm compute.")
+    parser.add_argument("--slurm-account", default=None, help="Optional Slurm account passed to both arms.")
+    parser.add_argument("--slurm-partition", default=None, help="Optional Slurm partition (default: short).")
+    parser.add_argument("--slurm-scratch", default=None, help="Optional remote Slurm scratch directory.")
+    parser.add_argument("--slurm-user", default=None, help="Optional remote username for post-run scancel cleanup.")
     parser.add_argument("--model", default=DEFAULT_AGY_MODEL, help=f"Antigravity CLI model ID (default: {DEFAULT_AGY_MODEL}).")
     parser.add_argument(
         "--timeout",
@@ -639,6 +733,12 @@ def main(argv: list[str] | None = None) -> int:
                     cpu_threads=args.cpu_threads,
                     figure_polish_mode=args.polish_mode,
                     skip_post_passes=args.skip_post_passes,
+                    seed=args.seed,
+                    slurm_host=args.slurm_host,
+                    slurm_account=args.slurm_account,
+                    slurm_partition=args.slurm_partition,
+                    slurm_scratch=args.slurm_scratch,
+                    slurm_user=args.slurm_user,
                 )
             )
         print(json.dumps(outputs if len(outputs) > 1 else outputs[0], indent=2, default=str))
