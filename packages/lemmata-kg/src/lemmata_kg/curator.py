@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -15,6 +16,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -50,7 +52,12 @@ from lemmata_core.models import (
     select_claim_receipt,
     select_verification_receipt,
 )
-from lemmata_core.paths import file_lock, resolve_workspace_file
+from lemmata_core.paths import (
+    PYTHON_ENV_DIR_NAMES,
+    file_lock,
+    is_third_party_python_dir,
+    resolve_workspace_file,
+)
 from lemmata_core.runs import RunCard, RunStatus
 from lemmata_core.text_sanitize import (
     normalize_double_escaped_latex,
@@ -97,11 +104,10 @@ _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
 _IGNORED_SCAN_DIRS = frozenset(
     {
         ".git",
-        ".venv",
+        *PYTHON_ENV_DIR_NAMES,
         LEMMATA_DIR,
         LOCAL_STATE_DIR,
         "node_modules",
-        "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
@@ -672,8 +678,13 @@ def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
     root_resolved = project_root.resolve()
     found: dict[str, float] = {}
     for dirpath, dirnames, filenames in os.walk(root_resolved):
+        base = Path(dirpath)
         dirnames[:] = sorted(
-            d for d in dirnames if d not in _IGNORED_SCAN_DIRS and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _IGNORED_SCAN_DIRS
+            and not d.startswith(".")
+            and not is_third_party_python_dir(base / d)
         )
         for fname in sorted(filenames):
             suffix = Path(fname).suffix.lower()
@@ -1943,6 +1954,80 @@ def _has_passing_receipt_grounding(
     return select_claim_receipt(root, artifacts, receipt_id=proposal.receipt_id) is not None
 
 
+_STRICT_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def _canonical_regime_key(key: str) -> str:
+    return re.sub(r"[\s_-]+", "_", key.strip().lower())
+
+
+def _parse_regime_number(val: Any) -> Decimal | float | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return Decimal(val)
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return val
+        return Decimal(str(val))
+    if isinstance(val, str):
+        stripped = val.strip()
+        if _STRICT_NUMERIC_STR_RE.fullmatch(stripped):
+            try:
+                return Decimal(stripped)
+            except InvalidOperation:
+                return None
+    return None
+
+
+def _regime_values_equal(va: Any, vb: Any) -> bool:
+    if isinstance(va, Mapping) and isinstance(vb, Mapping):
+        ca = {_canonical_regime_key(str(k)): v for k, v in va.items()}
+        cb = {_canonical_regime_key(str(k)): v for k, v in vb.items()}
+        return ca.keys() == cb.keys() and all(_regime_values_equal(ca[k], cb[k]) for k in ca)
+    if isinstance(va, (list, tuple)) and isinstance(vb, (list, tuple)):
+        return len(va) == len(vb) and all(_regime_values_equal(x, y) for x, y in zip(va, vb, strict=True))
+    if isinstance(va, bool) or isinstance(vb, bool):
+        if isinstance(va, bool) and isinstance(vb, bool):
+            return va is vb
+        other = vb if isinstance(va, bool) else va
+        flag = va if isinstance(va, bool) else vb
+        return isinstance(other, str) and other.strip().lower() == str(flag).lower()
+    num_a = _parse_regime_number(va)
+    num_b = _parse_regime_number(vb)
+    if num_a is not None or num_b is not None:
+        if num_a is None or num_b is None:
+            return False
+        if isinstance(num_a, float) or isinstance(num_b, float):
+            if isinstance(num_a, float) and isinstance(num_b, float) and math.isnan(num_a) and math.isnan(num_b):
+                return True
+            return bool(num_a == num_b)
+        return num_a == num_b
+    if va is None or vb is None:
+        return va is None and vb is None
+    return re.sub(r"\s+", " ", str(va).strip()).lower() == re.sub(r"\s+", " ", str(vb).strip()).lower()
+
+
+def _regimes_conflict(
+    regime_a: Mapping[str, Any],
+    regime_b: Mapping[str, Any],
+) -> bool:
+    norm_a = normalize_regime_values(dict(regime_a))
+    norm_b = normalize_regime_values(dict(regime_b))
+    by_canon_a: dict[str, list[Any]] = {}
+    for k, v in norm_a.items():
+        by_canon_a.setdefault(_canonical_regime_key(k), []).append(v)
+    by_canon_b: dict[str, list[Any]] = {}
+    for k, v in norm_b.items():
+        by_canon_b.setdefault(_canonical_regime_key(k), []).append(v)
+    for canon_key in set(by_canon_a) & set(by_canon_b):
+        for va in by_canon_a[canon_key]:
+            for vb in by_canon_b[canon_key]:
+                if not _regime_values_equal(va, vb):
+                    return True
+    return False
+
+
 def _find_jaccard_duplicate(
     proposal: ClaimProposalDelta,
     existing_nodes: Sequence[ClaimNode],
@@ -1956,6 +2041,8 @@ def _find_jaccard_duplicate(
 
     for node in existing_nodes:
         if node.status == EpistemicStatus.SUPERSEDED:
+            continue
+        if _regimes_conflict(proposal.regime, node.regime):
             continue
         node_title = node.title.strip()
         node_stmt = node.statement.strip()
@@ -2081,11 +2168,9 @@ def _merge_regime_canonical(
 ) -> dict[str, Any]:
     """Merge regime dicts while reusing existing key spelling on case/separator matches."""
     merged = dict(existing_regime)
-    canonical_map = {
-        re.sub(r"[\s_-]+", "_", k.strip().lower()): k for k in existing_regime
-    }
+    canonical_map = {_canonical_regime_key(k): k for k in existing_regime}
     for k, v in incoming_regime.items():
-        norm = re.sub(r"[\s_-]+", "_", k.strip().lower())
+        norm = _canonical_regime_key(k)
         target_key = canonical_map.get(norm, k)
         merged[target_key] = v
         canonical_map.setdefault(norm, target_key)

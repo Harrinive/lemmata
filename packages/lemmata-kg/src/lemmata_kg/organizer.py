@@ -49,7 +49,12 @@ from lemmata_core.models import (
     is_receipt_artifact_path,
     select_claim_receipt,
 )
-from lemmata_core.paths import is_standalone_tex_figure, resolve_workspace_file
+from lemmata_core.paths import (
+    PYTHON_ENV_DIR_NAMES,
+    is_standalone_tex_figure,
+    is_third_party_python_dir,
+    resolve_workspace_file,
+)
 from lemmata_core.text_sanitize import clean_figure_caption
 from pydantic import BaseModel, Field
 
@@ -79,13 +84,12 @@ _LINEAGE_TIER: dict[LineageHint, int] = {
 _SKIP_DIRS = frozenset(
     {
         ".git",
-        ".venv",
+        *PYTHON_ENV_DIR_NAMES,
         ".latex-out",
         LEMMATA_DIR,
         LOCAL_STATE_DIR,
         ".sillon",
         "node_modules",
-        "__pycache__",
         ".pytest_cache",
         ".mypy_cache",
         ".ruff_cache",
@@ -1202,7 +1206,7 @@ def scan_research_corpus(
         for d in sorted(dirnames):
             # Skip hidden/build/Lemmata-state directories; still harvest compiled figure images
             # (`.png`/`.svg`, never `.tex`/`.pdf`/build clutter) from direct `.latex-out/` dirs.
-            if d in _SKIP_DIRS or d.startswith("."):
+            if d in _SKIP_DIRS or d.startswith(".") or is_third_party_python_dir(curr_dir / d):
                 skipped_dirs_seen.add(d)
                 if d in _FIGURE_BUILD_DIRS and (in_figure_subtree or curr_tex_stems):
                     raw_paths.extend(
@@ -2433,7 +2437,7 @@ def _workspace_has_renderable_figures(root: Path, *, max_entries: int = 500) -> 
 
         kept: list[str] = []
         for d in sorted(dirnames):
-            if d in _SKIP_DIRS or d.startswith("."):
+            if d in _SKIP_DIRS or d.startswith(".") or is_third_party_python_dir(curr_dir / d):
                 if (
                     d in _FIGURE_BUILD_DIRS
                     and (in_fig_subtree or curr_tex_stems)

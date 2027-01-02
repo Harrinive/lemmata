@@ -1114,3 +1114,34 @@ def test_track_run_max_wall_seconds_escalates_to_sigkill_for_stubborn_child(tmp_
     assert card is not None and card.status == RunStatus.CANCELLED
 
 
+@pytest.mark.unit
+def test_track_run_artifact_discovery_skips_third_party_python_dirs(tmp_path: Path) -> None:
+    script = tmp_path / "install_like.py"
+    script.write_text(
+        "from pathlib import Path\n"
+        "for rel in (\n"
+        "    'figs/real.png',\n"
+        "    'scratch/venv/lib/site-packages/scipy/dots.png',\n"
+        "    'scratch/customenv/share/icon.png',\n"
+        "    'scratch/bundle/scipy/dots.png',\n"
+        "):\n"
+        "    p = Path(rel)\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    p.write_bytes(b'png')\n"
+        "Path('scratch/customenv/pyvenv.cfg').write_text('home = /usr/bin\\n', encoding='utf-8')\n"
+        "Path('scratch/bundle/scipy-1.14.0.dist-info').mkdir(parents=True, exist_ok=True)\n",
+        encoding="utf-8",
+    )
+    rc = track_run_mod.run_tracked(
+        "run-skip-venv",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Skip Venv",
+        trigger_curate=False,
+    )
+    assert rc == 0
+    card = LemmataRunStore(tmp_path).get_run("run-skip-venv")
+    assert card is not None
+    assert card.figures == ["figs/real.png"]
+
+

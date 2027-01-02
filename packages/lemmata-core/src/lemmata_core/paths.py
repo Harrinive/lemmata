@@ -3,10 +3,16 @@
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
+
+PYTHON_ENV_DIR_NAMES: frozenset[str] = frozenset(
+    {".venv", "venv", "site-packages", "dist-packages", "__pycache__"}
+)
+_PYTHON_PROJECT_MANIFESTS: frozenset[str] = frozenset({"pyproject.toml", "setup.py", "setup.cfg"})
 
 _TEX_COMMENT_RE = re.compile(r"(?<!\\)%[^\n]*")
 _TEX_STANDALONE_CLASS_RE = re.compile(r"\\documentclass(?:\s*\[[^\]]*\])?\s*\{\s*standalone\s*\}")
@@ -88,3 +94,45 @@ def is_standalone_tex_figure(path: Path) -> bool:
     return bool(
         _TEX_STANDALONE_CLASS_RE.search(stripped) and _TEX_BEGIN_DOC_RE.search(stripped)
     )
+
+
+def is_pyvenv_dir(path: Path) -> bool:
+    """Return True iff `path` is a non-symlink PEP 405 virtualenv directory (`pyvenv.cfg`)."""
+    try:
+        return not path.is_symlink() and (path / "pyvenv.cfg").is_file()
+    except OSError:
+        return False
+
+
+def is_third_party_python_dir(path: Path) -> bool:
+    """Return True iff `path` is a PEP 405 virtualenv or PEP 376 `--target` package bundle."""
+    try:
+        if path.is_symlink():
+            return False
+        has_dist_info = False
+        has_manifest = False
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name
+                if name == "pyvenv.cfg" and entry.is_file(follow_symlinks=False):
+                    return True
+                if name.endswith(".dist-info") and entry.is_dir(follow_symlinks=False):
+                    has_dist_info = True
+                elif name in _PYTHON_PROJECT_MANIFESTS and entry.is_file(follow_symlinks=False):
+                    has_manifest = True
+        return has_dist_info and not has_manifest
+    except OSError:
+        return False
+
+
+def is_in_third_party_python_tree(workspace_root: Path, rel_path: str) -> bool:
+    """Return True iff any parent directory of `rel_path` inside `workspace_root` is a Python env or package bundle."""
+    parts = Path(rel_path).parts[:-1]
+    curr = workspace_root
+    for part in parts:
+        if part in PYTHON_ENV_DIR_NAMES:
+            return True
+        curr = curr / part
+        if is_third_party_python_dir(curr):
+            return True
+    return False

@@ -1979,3 +1979,122 @@ def test_pr13_backtracks_recovers_entries_after_unclosed_html_comment_and_heals_
     assert "-->" in raw_healed
     loaded_healed = load_backtracks(bt_heal)
     assert [e.id for e in loaded_healed] == ["BT-002"]
+
+
+@pytest.mark.unit
+def test_curator_jaccard_dedup_vetoes_conflicting_canonical_regimes(tmp_path: Path) -> None:
+    from lemmata_kg.curator import _regimes_conflict, apply_curation_delta
+
+    shared_title = "Certified finite-N bound tightens substantially over the baseline"
+    shared_stmt = "Certified finite-N bound tightens substantially over the baseline under symmetric coupling."
+
+    def _seed_ws(label: str) -> tuple[Path, KnowledgeGraphEngine]:
+        ws = tmp_path / f"ws_regime_dedup_{label}"
+        eng = KnowledgeGraphEngine(ws)
+        apply_curation_delta(
+            ws,
+            CurationDelta(
+                new_claims=[
+                    ClaimProposalDelta(
+                        id="N3-CERT-01",
+                        title=shared_title,
+                        statement=shared_stmt,
+                        status=EpistemicStatus.DRAFT,
+                        regime={"N": 3, "B": 90, "b-field": 1},
+                    )
+                ]
+            ),
+            engine=eng,
+        )
+        return ws, eng
+
+    for claim_id, regime in (
+        ("N4-CERT-01", {"n": 4, "B": 90}),
+        ("BF2-CERT-01", {"b_field": 2}),
+        ("BIGINT-CERT-01", {"N": 10**18}),
+        ("BOOL-CERT-01", {"b-field": True}),
+    ):
+        ws, eng = _seed_ws(claim_id.lower())
+        apply_curation_delta(
+            ws,
+            CurationDelta(
+                new_claims=[
+                    ClaimProposalDelta(
+                        id=claim_id,
+                        title=shared_title,
+                        statement=shared_stmt,
+                        regime=regime,
+                    )
+                ]
+            ),
+            engine=eng,
+        )
+        assert {n.id for n in eng.list_nodes()} == {"N3-CERT-01", claim_id}
+
+    ws_dup, eng_dup = _seed_ws("dup")
+    apply_curation_delta(
+        ws_dup,
+        CurationDelta(
+            new_claims=[
+                ClaimProposalDelta(
+                    id="N3-DUP-01",
+                    title=shared_title,
+                    statement=shared_stmt,
+                    regime={"N": 3.0, "variant": "a"},
+                )
+            ]
+        ),
+        engine=eng_dup,
+    )
+    assert {n.id for n in eng_dup.list_nodes()} == {"N3-CERT-01"}
+    n3 = eng_dup.get_node("N3-CERT-01")
+    assert n3 is not None and n3.regime.get("N") == 3 and n3.regime.get("variant") == "a"
+
+    assert _regimes_conflict({"N": 10**18}, {"N": 10**18 + 1}) is True
+    assert _regimes_conflict({"x": float("nan")}, {"x": float("nan")}) is False
+    assert _regimes_conflict({"tol": 1e-6}, {"tol": "1e-6"}) is False
+    assert _regimes_conflict({"tol": 1e-4}, {"tol": "1e-4"}) is False
+    assert _regimes_conflict({"N": 64.0}, {"N": "64"}) is False
+    assert _regimes_conflict({"alpha": 0.5}, {"alpha": "0.50"}) is False
+    assert _regimes_conflict({"N": 1000}, {"N": "1e3"}) is False
+    assert _regimes_conflict({"N": "3"}, {"N": "3.0"}) is False
+    assert _regimes_conflict({"flag": True}, {"flag": "true"}) is False
+    assert _regimes_conflict({"flag": True}, {"flag": 1}) is True
+    assert _regimes_conflict({"bounds": {"min": 0, "max": 1}}, {"bounds": {"max": 1.0, "min": "0"}}) is False
+    assert _regimes_conflict({"bounds": {"min": 0, "max": 1}}, {"bounds": {"min": 0, "max": 2}}) is True
+    assert _regimes_conflict({"grid": [1, 2]}, {"grid": [1.0, "2"]}) is False
+    assert _regimes_conflict({"T": "300 K"}, {"T": "300  K"}) is False
+    assert _regimes_conflict({"x": None}, {"x": "none"}) is True
+
+
+@pytest.mark.unit
+def test_curator_figure_scan_skips_third_party_python_and_unreadable_dirs(tmp_path: Path) -> None:
+    from lemmata_kg.curator import _discover_workspace_figures
+
+    ws = tmp_path / "ws_vendor_figs"
+    (ws / "figs").mkdir(parents=True)
+    (ws / "figs" / "real.png").write_bytes(b"png")
+    (ws / "scratch" / "user_pkg").mkdir(parents=True)
+    (ws / "scratch" / "user_pkg" / "pyproject.toml").write_text("[project]\nname='u'\n", encoding="utf-8")
+    (ws / "scratch" / "user_pkg" / "u-0.1.dist-info").mkdir()
+    (ws / "scratch" / "user_pkg" / "user_plot.png").write_bytes(b"png")
+    for bad in (
+        ws / "scratch" / "venv" / "lib" / "python3.12" / "site-packages" / "scipy" / "dots.png",
+        ws / "scratch" / "pydeps" / "scipy" / "dots.png",
+        ws / "scratch" / "vendor_bundle" / "numpy" / "icon.png",
+        ws / "scratch" / "dist-packages" / "pkg" / "icon.png",
+        ws / "scratch" / "myenv" / "lib" / "dots.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (ws / "scratch" / "pydeps" / "scipy-1.14.0.dist-info").mkdir(parents=True)
+    (ws / "scratch" / "vendor_bundle" / "numpy-2.1.0.dist-info").mkdir(parents=True)
+    (ws / "scratch" / "myenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    locked = ws / "scratch" / "locked_dir"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        discovered = _discover_workspace_figures(ws)
+    finally:
+        locked.chmod(0o755)
+    assert sorted(discovered.keys()) == ["figs/real.png", "scratch/user_pkg/user_plot.png"]

@@ -91,6 +91,9 @@ _SCAN_SKIP_DIRS = frozenset(
     {
         ".git",
         ".venv",
+        "venv",
+        "site-packages",
+        "dist-packages",
         ".agents",
         ".lemmata",
         "lemmata",
@@ -101,6 +104,27 @@ _SCAN_SKIP_DIRS = frozenset(
         ".ruff_cache",
     }
 )
+_PYTHON_MANIFESTS = frozenset({"pyproject.toml", "setup.py", "setup.cfg"})
+
+
+def _is_third_party_python_dir(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return False
+        has_dist_info = False
+        has_manifest = False
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name
+                if name == "pyvenv.cfg" and entry.is_file(follow_symlinks=False):
+                    return True
+                if name.endswith(".dist-info") and entry.is_dir(follow_symlinks=False):
+                    has_dist_info = True
+                elif name in _PYTHON_MANIFESTS and entry.is_file(follow_symlinks=False):
+                    has_manifest = True
+        return has_dist_info and not has_manifest
+    except OSError:
+        return False
 
 _RUNS_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -881,12 +905,14 @@ def _snapshot_artifact_mtimes(ws: Path) -> dict[str, tuple[int, int, int]]:
     ws_res = ws.resolve()
     snap: dict[str, tuple[int, int, int]] = {}
     for dirpath, dirnames, filenames in os.walk(ws_res, followlinks=False):
+        base = Path(dirpath)
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _SCAN_SKIP_DIRS and not d.startswith(".")
+            if d not in _SCAN_SKIP_DIRS
+            and not d.startswith(".")
+            and not _is_third_party_python_dir(base / d)
         ]
-        base = Path(dirpath)
         for fname in filenames:
             suffix = Path(fname).suffix.lower()
             if suffix not in _TRACKED_ARTIFACT_EXTS:

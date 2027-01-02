@@ -773,3 +773,34 @@ def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
     res = agy_runner_mod.run_agy("hello", cwd=tmp_path, timeout_s=10.0)
     assert res.timed_out is expect_timed_out
     assert res.exit_code == expect_rc
+
+
+@pytest.mark.unit
+def test_discover_workspace_figures_and_telemetry_ignore_third_party_python_dirs(
+    tmp_path: Path,
+) -> None:
+    from benchmarks.common.sandbox import collect_lemmata_telemetry, discover_workspace_figures
+
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs" / "signal.png").write_bytes(b"png")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "plot_signal.py").write_text("print('ok')\n", encoding="utf-8")
+    for bad in (
+        tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "deps" / "numpy" / "icon.png",
+        tmp_path / "scratch" / "dist-packages" / "pkg" / "icon.png",
+        tmp_path / "scratch" / "alt_env" / "dots.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (tmp_path / "scratch" / "deps" / "numpy-2.1.0.dist-info").mkdir(parents=True)
+    (tmp_path / "scratch" / "alt_env" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (tmp_path / "scratch" / "alt_env" / "plot_vendor.py").write_text(
+        "import matplotlib.pyplot as plt\nplt.plot([1, 2])\nplt.savefig('dots.png')\n",
+        encoding="utf-8",
+    )
+    assert discover_workspace_figures(tmp_path) == ["figs/signal.png"]
+    telemetry = collect_lemmata_telemetry(tmp_path, include_audit=True)
+    findings = telemetry.get("plot_lint", {}).get("findings", [])
+    assert all("alt_env" not in str(f.get("file", "")) for f in findings)

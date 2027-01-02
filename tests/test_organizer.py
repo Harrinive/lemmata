@@ -2862,3 +2862,35 @@ def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup
     assert any("Unexplained local shorthand" in w for w in warns)
     assert any("duplicates summary verbatim" in w for w in warns)
 
+
+@pytest.mark.unit
+def test_organizer_skips_third_party_python_venv_and_dist_info_dirs(tmp_path: Path) -> None:
+    from lemmata_kg.organizer import _workspace_has_renderable_figures, scan_research_corpus
+
+    only_venv = tmp_path / "only_venv"
+    for bad in (
+        only_venv / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
+        only_venv / "scratch" / "pydeps" / "scipy" / "dots.png",
+        only_venv / "scratch" / "dist-packages" / "pkg" / "icon.png",
+        only_venv / "scratch" / "myvenv" / "share" / "icon.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (only_venv / "scratch" / "pydeps" / "scipy-1.14.0.dist-info").mkdir(parents=True)
+    (only_venv / "scratch" / "myvenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+
+    assert _workspace_has_renderable_figures(only_venv) is False
+
+    (only_venv / "figs").mkdir()
+    (only_venv / "figs" / "main.png").write_bytes(b"png")
+    assert _workspace_has_renderable_figures(only_venv) is True
+
+    survey = scan_research_corpus(only_venv)
+    all_files = [
+        f
+        for fam in survey.families
+        for f in (fam.canonical_files + fam.supporting_files + fam.superseded_files)
+    ]
+    assert "figs/main.png" in all_files
+    assert all("dots.png" not in f and "icon.png" not in f for f in all_files)
+
