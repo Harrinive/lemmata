@@ -8,6 +8,7 @@ on:
       - "!**.md"
       - "!docs/**"
       # Re-include markdown and metadata files bundled into wheels or tested by CI.
+      - "packages/**/src/**/*.md"
       - "plugins/lemmata/**"
       - "templates/**"
       - "upstream/swap-playbooks/**"
@@ -19,6 +20,7 @@ on:
       - "!**.md"
       - "!docs/**"
       # Re-include markdown and metadata files bundled into wheels or tested by CI.
+      - "packages/**/src/**/*.md"
       - "plugins/lemmata/**"
       - "templates/**"
       - "upstream/swap-playbooks/**"

@@ -1664,7 +1664,6 @@ def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path
 def test_pr13_curator_stage_b_inputs_include_edges_conventions_warnings_and_presentation_craft(
     tmp_path: Path,
 ) -> None:
-    """PR #13: Stage B receives existing edges, conventions, graph warnings, and standalone presentation craft."""
     from lemmata_cli.scaffolder import init_physics_project
     from lemmata_core import ArtifactRef, ConventionLock, KnowledgeEdge, save_conventions
     from lemmata_kg.curator import (
@@ -1760,7 +1759,6 @@ def test_pr13_curator_stage_b_inputs_include_edges_conventions_warnings_and_pres
     assert "attached_claims" in presenter_prompt
     assert "The converged sweep pins the spectral gap to 0.4215 GHz." in presenter_prompt
 
-    # Inline `edges` accidentally nested inside `new_claims` are hoisted into `new_edges`
     hoisted_delta, _ = parse_curation_delta_with_warnings(
         {
             "new_claims": [
@@ -1768,17 +1766,71 @@ def test_pr13_curator_stage_b_inputs_include_edges_conventions_warnings_and_pres
                     "id": "C-HOIST",
                     "title": "Hoisted edge test",
                     "statement": "Verifies inline edge hoisting.",
-                    "edges": [{"target": "A-01", "kind": "depends_on", "note": "Uses base model"}],
+                    "edges": [
+                        {"target": "A-01", "kind": "depends_on", "note": "Uses base model"},
+                        {"from": "OTHER-01", "to": "C-HOIST", "kind": "supports"},
+                        {"from": "OLD-01", "to": "C-HOIST", "kind": "refuted_by"},
+                        {"source": "", "target": "A-01", "kind": "assumes"},
+                    ],
+                }
+            ],
+            "update_claims": [
+                {
+                    "id": "B-01",
+                    "edges": [{"target": "C-HOIST", "kind": "supersedes"}],
                 }
             ],
             "new_edges": [],
         }
     )
-    assert len(hoisted_delta.new_edges) == 1
-    assert hoisted_delta.new_edges[0].source == "C-HOIST"
-    assert hoisted_delta.new_edges[0].target == "A-01"
+    edge_triples = [(e.source, e.target, e.kind) for e in hoisted_delta.new_edges]
+    assert edge_triples == [
+        ("C-HOIST", "A-01", EdgeKind.DEPENDS_ON),
+        ("OTHER-01", "C-HOIST", EdgeKind.SUPPORTS),
+        ("C-HOIST", "OLD-01", EdgeKind.REFUTES),
+        ("C-HOIST", "A-01", EdgeKind.ASSUMES),
+        ("B-01", "C-HOIST", EdgeKind.SUPERSEDES),
+    ]
 
-    # Read-only agy Curator hook allows `finish` (structured output) while denying all other tools
+    salvaged_delta, salvage_warns = parse_curation_delta_with_warnings(
+        {
+            "new_claims": [
+                {
+                    "id": "C-SALVAGE",
+                    "title": "Salvage inline edge warning",
+                    "statement": "Keeps valid claim while warning on string inline edge.",
+                    "edges": ["depends_on -> A-01"],
+                }
+            ],
+            "new_edges": [],
+        }
+    )
+    assert len(salvaged_delta.new_claims) == 1
+    assert any("new_edges[0]" in w for w in salvage_warns)
+
+    eng.upsert_node(
+        ClaimNode(
+            id="RET-01",
+            kind=ClaimKind.NUMERIC,
+            title="Superseded obsolete claim",
+            summary="Obsolete summary that should not leak into active presenter prompt.",
+            statement="Obsolete.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            artifacts=[ArtifactRef(file=fig_rel, role="figure")],
+        ),
+        actor="curator",
+    )
+    presenter_prompt_after = _build_presenter_prompt(
+        ws,
+        figures=[fig_rel],
+        scripts=[],
+        findings=[],
+        study_id=None,
+        claim_id=None,
+    )
+    assert "Obsolete summary that should not leak" not in presenter_prompt_after
+
     import subprocess as _sp
 
     from lemmata_kg.curator import _AGY_READONLY_GUARD_SCRIPT, _build_agy_readonly_hooks_json
@@ -1797,22 +1849,28 @@ def test_pr13_curator_stage_b_inputs_include_edges_conventions_warnings_and_pres
         check=True,
     )
     assert json.loads(allow_res.stdout)["decision"] == "allow"
-    deny_res = _sp.run(
-        hook_cmd,
-        input=json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /"}}}),
-        shell=True,
-        capture_output=True,
-        text=True,
-        check=True,
-    )
-    assert json.loads(deny_res.stdout)["decision"] == "deny"
+    for bad_payload in (
+        json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /"}}}),
+        json.dumps({"toolCall": {"name": "Finish"}}),
+        "not json",
+        "",
+        "[]",
+    ):
+        deny_res = _sp.run(
+            hook_cmd,
+            input=bad_payload,
+            shell=True,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(deny_res.stdout)["decision"] == "deny"
 
 
 @pytest.mark.unit
 def test_pr13_backtracks_recovers_entries_after_unclosed_html_comment_and_heals_append(
     tmp_path: Path,
 ) -> None:
-    """PR #13: Unclosed `<!--` in BACKTRACKS.md never hides real entries and heals on append."""
     from lemmata_core.backtracks import BacktrackEntry, append_backtrack, load_backtracks
 
     bt_closed = tmp_path / "closed.md"
@@ -1851,7 +1909,58 @@ def test_pr13_backtracks_recovers_entries_after_unclosed_html_comment_and_heals_
     assert recovered[0].title == "Unregularized Gradient Ascent at High Noise"
     assert recovered[0].regime == {"noise": {"min": 0.25}}
 
-    # Appending to a file that ends inside an unclosed comment closes `-->` first
+    append_backtrack(
+        bt_unclosed,
+        BacktrackEntry(
+            id="BT-002",
+            title="Unpreconditioned Krylov solver stalls near criticality",
+            reason_ruled_out="Condition number diverges without Jacobi preconditioning.",
+            reconsider_when="With multigrid preconditioner.",
+        ),
+    )
+    both = load_backtracks(bt_unclosed)
+    assert [e.id for e in both] == ["BT-001", "BT-002"]
+
+    bt_yaml_arrow = tmp_path / "yaml_arrow.md"
+    bt_yaml_arrow.write_text(
+        "# Negative Results\n\n"
+        "<!--\n## [BT-001] Under-Resolved Grid at Strong Coupling\n\n"
+        "## [BT-001] Strong-drive RWA breakdown\n\n"
+        "```yaml backtrack\n"
+        "id: BT-001\n"
+        "title: Strong-drive RWA breakdown\n"
+        'reason_ruled_out: "Drive A=1 --> A=5 breaks RWA."\n'
+        "```\n",
+        encoding="utf-8",
+    )
+    arrow_entries = load_backtracks(bt_yaml_arrow)
+    assert [e.id for e in arrow_entries] == ["BT-001"]
+
+    bt_inline = tmp_path / "inline.md"
+    append_backtrack(
+        bt_inline,
+        BacktrackEntry(
+            id="BT-001",
+            title="Markdown lint check",
+            regime={"coupling": 1.5},
+            reason_ruled_out="An unclosed `<!--` hides scaffold stubs.",
+        ),
+    )
+    append_backtrack(
+        bt_inline,
+        BacktrackEntry(
+            id="BT-002",
+            title="Follow-up check",
+            regime={"coupling": 2.0},
+            reason_ruled_out="Diverges above coupling 2.0.",
+        ),
+    )
+    inline_entries = load_backtracks(bt_inline)
+    assert [(e.id, e.regime) for e in inline_entries] == [
+        ("BT-001", {"coupling": 1.5}),
+        ("BT-002", {"coupling": 2.0}),
+    ]
+
     bt_heal = tmp_path / "heal.md"
     bt_heal.write_text(
         "# Negative Results\n\n<!--\nExample stub without closing marker\n",

@@ -2774,7 +2774,6 @@ def test_corpus_files_dir_tracks_by_default_and_honors_excluded_family_prefixes(
 def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup_caption(
     tmp_path: Path,
 ) -> None:
-    """PR #13: Conservative Layer-1 checks catch number walls, undefined shorthand, and verbatim caption copies."""
     from lemmata_core import ConventionLock, save_conventions
     from lemmata_kg.organizer import compact_structure_warnings
 
@@ -2789,7 +2788,6 @@ def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup
     )
 
     eng = KnowledgeGraphEngine(ws)
-    # 1. Upstream claim defines QWER locally; clean prose with headline numbers + Markdown table stays clean
     eng.upsert_node(
         ClaimNode(
             id="UP-01",
@@ -2814,22 +2812,24 @@ def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup
         ),
         actor="user",
     )
-    # 2. Downstream claim reuses QWER from UP-01 without re-defining -> clean!
     eng.upsert_node(
         ClaimNode(
             id="DOWN-OK",
             kind=ClaimKind.NUMERIC,
             title="Downstream sweep confirms QWER scaling",
-            summary="The QWER scaling holds across the tested sweep.",
-            statement="Using QWER from the baseline model, the crossing rate stays below threshold.",
+            summary=r"24-run sweep maps $|\chi_{01}/2\pi|$ from $0.16$ to $7.36\,\text{MHz}$ across $\Delta_{qr} \in [0.9, 2.4]\,\text{GHz}$.",
+            statement=(
+                "Using QWER from the baseline model [@blais_2021] and \\cite{koch_charge_2007}, "
+                "PSD and CPMG stay clean alongside `$HOME/calc` and `$x$` with `raw_ok_key` "
+                "and arXiv:2401.12345."
+            ),
             artifacts=[ArtifactRef(file="scripts/calc.py", role="script")],
         ),
         actor="user",
     )
     eng.add_edge(KnowledgeEdge(source="DOWN-OK", target="UP-01", kind=EdgeKind.DEPENDS_ON), actor="user")
 
-    # 3. Bad claim: dense inline 6-decimal number wall + unexplained acronym + snake_case + duplicate caption
-    dup_summary = "Exact depth iteration converges monotonically to the asymptotic supremum."
+    dup_summary = "Exact diagonalization converges monotonically across the truncation ladder."
     eng.upsert_node(
         ClaimNode(
             id="BAD-01",
@@ -2837,8 +2837,9 @@ def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup
             title="Dense ladder claim with bad prose",
             summary=dup_summary,
             statement=(
+                "### Results\n"
                 "Iteration goes from 0.4310200100 through 0.4241100200, 0.4220500300, "
-                "0.4216200400, 0.4215100500, and 0.4215010600 with raw_gap_val under PLMN."
+                "0.4216200400, 0.4215100500, and 0.4215010600 with raw_gap_val when PLMN isolated."
             ),
             artifacts=[
                 ArtifactRef(file="scripts/calc.py", role="script"),

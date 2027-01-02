@@ -46,31 +46,78 @@ _ARXIV_BOOLEAN_OPS = frozenset({"AND", "OR", "NOT", "ANDNOT"})
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
-_MOJIBAKE_LEAD_RE = re.compile(r"[ÃÂâÄÅÆÇÈÉÊËÌÍÎÏÐÑÒÓÔÕÖØÙÚÛÜÝÞß]")
+_MOJIBAKE_3BYTE_LEADS = frozenset("âãï")
+_MOJIBAKE_2BYTE_LEADS = frozenset("ÂÃÄÅÆÈÎÏÐÑ")
+_ANGSTROM_UNIT_SUFFIXES = frozenset("°±²³µ·¹")
+_MOJIBAKE_LEAD_RE = re.compile(r"[ÂÃÄÅÆÈÎÏÐÑâãï]")
 _MAX_QUERY_TOKENS = 20
 
 
-def _repair_utf8_latin1_mojibake_token(token: str) -> str:
-    if not token or not _MOJIBAKE_LEAD_RE.search(token):
-        return token
+def _cp1252_or_latin1_byte(ch: str) -> int | None:
     try:
-        candidate = token.encode("latin-1").decode("utf-8")
-    except (UnicodeEncodeError, UnicodeDecodeError):
-        return token
-    if candidate and len(candidate) < len(token) and "\ufffd" not in candidate:
-        return candidate
-    return token
+        raw = ch.encode("cp1252")
+    except UnicodeEncodeError:
+        code = ord(ch)
+        return code if 0x80 <= code <= 0xFF else None
+    return raw[0] if len(raw) == 1 else None
 
 
 def _repair_utf8_latin1_mojibake(text: str) -> str:
-    """Repair UTF-8 tokens erroneously decoded as Latin-1/CP1252 (e.g., `BÃ¡lint` -> `Bálint`)."""
     if not text or not _MOJIBAKE_LEAD_RE.search(text):
         return text
-    return re.sub(r"\S+", lambda m: _repair_utf8_latin1_mojibake_token(m.group(0)), text)
+    out: list[str] = []
+    idx = 0
+    length = len(text)
+    while idx < length:
+        ch0 = text[idx]
+        if ch0 in _MOJIBAKE_3BYTE_LEADS and idx + 2 < length:
+            b0 = _cp1252_or_latin1_byte(ch0)
+            b1 = _cp1252_or_latin1_byte(text[idx + 1])
+            b2 = _cp1252_or_latin1_byte(text[idx + 2])
+            if (
+                b0 is not None
+                and b1 is not None
+                and b2 is not None
+                and 0x80 <= b1 <= 0xBF
+                and 0x80 <= b2 <= 0xBF
+            ):
+                try:
+                    decoded = bytes((b0, b1, b2)).decode("utf-8")
+                except UnicodeDecodeError:
+                    decoded = ""
+                if len(decoded) == 1 and decoded != "\ufffd" and unicodedata.category(decoded) != "Cc":
+                    out.append(decoded)
+                    idx += 3
+                    continue
+        if ch0 in _MOJIBAKE_2BYTE_LEADS and idx + 1 < length:
+            ch1 = text[idx + 1]
+            if not (ch0 in {"Å", "Ä"} and ch1 in _ANGSTROM_UNIT_SUFFIXES):
+                b0 = _cp1252_or_latin1_byte(ch0)
+                b1 = _cp1252_or_latin1_byte(ch1)
+                if (
+                    b0 is not None
+                    and b1 is not None
+                    and 0x80 <= b1 <= 0xBF
+                    and not (ch0 == "Â" and b1 < 0xA0)
+                ):
+                    try:
+                        decoded = bytes((b0, b1)).decode("utf-8")
+                    except UnicodeDecodeError:
+                        decoded = ""
+                    if (
+                        len(decoded) == 1
+                        and decoded != "\ufffd"
+                        and unicodedata.category(decoded) != "Cc"
+                    ):
+                        out.append(decoded)
+                        idx += 2
+                        continue
+        out.append(ch0)
+        idx += 1
+    return "".join(out)
 
 
 def _clean_bibliographic_text(text: str) -> str:
-    """Repair Latin-1/UTF-8 mojibake, unescape HTML entities, normalize NFC, and collapse spaces."""
     if not text:
         return ""
     cleaned = _repair_utf8_latin1_mojibake(text)
@@ -81,16 +128,15 @@ def _clean_bibliographic_text(text: str) -> str:
 
 
 def _decode_http_bytes(content: bytes, declared_encoding: str | None = None) -> str:
-    """Decode HTTP response bytes preferring strict UTF-8 before declared/CP1252 fallbacks."""
     if not content:
         return ""
     try:
-        return content.decode("utf-8")
+        return content.decode("utf-8-sig")
     except UnicodeDecodeError:
         pass
     if declared_encoding:
         enc = declared_encoding.strip().lower()
-        if enc and enc not in {"utf-8", "utf8"}:
+        if enc and enc not in {"utf-8", "utf8", "utf-8-sig"}:
             try:
                 return content.decode(enc)
             except (LookupError, UnicodeDecodeError):
@@ -98,11 +144,10 @@ def _decode_http_bytes(content: bytes, declared_encoding: str | None = None) -> 
     try:
         return content.decode("cp1252")
     except UnicodeDecodeError:
-        return content.decode("utf-8", errors="replace")
+        return content.decode("utf-8-sig", errors="replace")
 
 
 def _parse_json_response(resp: httpx.Response) -> Any:
-    """Decode an HTTP JSON response robustly as UTF-8 (ignoring missing/Latin-1 charsets)."""
     raw = getattr(resp, "content", None)
     if isinstance(raw, (bytes, bytearray)) and raw:
         text = _decode_http_bytes(bytes(raw), getattr(resp, "encoding", None))

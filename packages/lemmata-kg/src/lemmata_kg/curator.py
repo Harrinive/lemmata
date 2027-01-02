@@ -1083,8 +1083,18 @@ def run_stage_a(
                             "write new Lab Notes in lemmata/notes/."
                         )
 
+        has_substantive_evidence = bool(
+            changed_notes
+            or backtracks_changed
+            or substantive_turns
+            or new_runs
+            or new_receipts
+            or modified_figures
+        )
+        skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
+
         graph_warnings: list[str] = []
-        if existing_nodes:
+        if existing_nodes and has_substantive_evidence:
             with contextlib.suppress(Exception):
                 from lemmata_kg.organizer import audit_graph_compact
 
@@ -1108,16 +1118,6 @@ def run_stage_a(
             graph_warnings=graph_warnings,
             conventions_sha256=current_conv_sha,
         )
-
-        has_substantive_evidence = bool(
-            changed_notes
-            or backtracks_changed
-            or substantive_turns
-            or new_runs
-            or new_receipts
-            or modified_figures
-        )
-        skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
 
         return StageAResult(
             should_run_stage_b=has_substantive_evidence,
@@ -1203,10 +1203,10 @@ def _salvage_delta_items(
 
 
 def _hoist_inline_claim_edges(obj: dict[str, Any]) -> dict[str, Any]:
-    """Hoist accidental inline `edges` nested inside `new_claims`/`update_claims` into top-level `new_edges`."""
     raw_new_edges = obj.get("new_edges")
+    can_merge_new_edges = raw_new_edges is None or isinstance(raw_new_edges, list)
     hoisted: list[Any] = list(raw_new_edges) if isinstance(raw_new_edges, list) else []
-    changed = False
+    hoisted_any = False
     out = dict(obj)
     for field_name in ("new_claims", "update_claims"):
         raw_claims = obj.get(field_name)
@@ -1219,20 +1219,30 @@ def _hoist_inline_claim_edges(obj: dict[str, Any]) -> dict[str, Any]:
                 claim_copy = dict(item)
                 inline_edges = claim_copy.pop("edges")
                 cid = str(claim_copy.get("id") or "").strip()
-                if cid:
+                if cid and can_merge_new_edges:
                     for edge in inline_edges:
                         if isinstance(edge, dict):
                             edge_copy = dict(edge)
-                            edge_copy.setdefault("source", cid)
+                            has_explicit_source = any(
+                                isinstance(edge_copy.get(k), str) and edge_copy[k].strip()
+                                for k in _EDGE_SOURCE_KEYS
+                            )
+                            if not has_explicit_source:
+                                for k in _EDGE_SOURCE_KEYS:
+                                    edge_copy.pop(k, None)
+                                edge_copy["source"] = cid
                             hoisted.append(edge_copy)
+                            hoisted_any = True
+                        else:
+                            hoisted.append(edge)
+                            hoisted_any = True
                 cleaned_claims.append(claim_copy)
                 field_changed = True
-                changed = True
             else:
                 cleaned_claims.append(item)
         if field_changed:
             out[field_name] = cleaned_claims
-    if changed:
+    if hoisted_any and can_merge_new_edges:
         out["new_edges"] = hoisted
     return out
 
@@ -1454,10 +1464,11 @@ _AGY_READONLY_GUARD_SCRIPT = (
 
 def _build_agy_readonly_hooks_json(guard_script_path: Path) -> str:
     """Build PreToolUse hook config allowing only `agy --json-schema`'s `finish` tool."""
+    python_bin = sys.executable or "python3"
     if os.name == "nt":
-        cmd = subprocess.list2cmdline([sys.executable, str(guard_script_path)])
+        cmd = subprocess.list2cmdline([python_bin, str(guard_script_path)])
     else:
-        cmd = f"{shlex.quote(sys.executable)} {shlex.quote(str(guard_script_path))}"
+        cmd = f"{shlex.quote(python_bin)} {shlex.quote(str(guard_script_path))}"
     return json.dumps(
         {
             "lemmata-curator-readonly": {

@@ -2529,16 +2529,30 @@ def _has_epistemic_tension(
     )
 
 
-_FENCED_CODE_RE = re.compile(r"(?:```|~~~).*?(?:```|~~~)", re.DOTALL)
-_DISPLAY_MATH_RE = re.compile(r"\$\$.*?\$\$", re.DOTALL)
-_INLINE_MATH_RE = re.compile(r"\$[^$\n]+\$")
+_FENCED_CODE_RE = re.compile(
+    r"(?m)^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n.*?\n[ ]{0,3}\1[ \t]*$",
+    re.DOTALL,
+)
+_DISPLAY_MATH_RE = re.compile(
+    r"\$\$.*?\$\$|\\\[.*?\\\]|\\begin\{(?:equation|align|gather|multline)\*?\}.*?\\end\{(?:equation|align|gather|multline)\*?\}",
+    re.DOTALL,
+)
+_INLINE_MATH_RE = re.compile(r"\$[^$\n]+\$|\\\([^)\n]+\\\)")
 _INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_PANDOC_OR_LATEX_REF_RE = re.compile(
+    r"\[[^\[\]\n]*@[A-Za-z0-9_.:+-]+[^\[\]\n]*\]"
+    r"|\\(?:no|foot|auto|paren|text|full|super|smart)?(?:cite|ref|eqref|label)[a-zA-Z*]*(?:\s*\[[^\]]*\])*\s*\{[^}]*\}"
+)
+_LATEX_SUBSCRIPT_RE = re.compile(r"_(?:\{[^{}\n]+\}|[A-Za-z0-9])")
 _URL_RE = re.compile(r"https?://\S+")
 _FILE_OR_EXT_RE = re.compile(
-    r"(?:[\w./-]+/[\w./-]+|[\w.-]+\.(?:py|md|png|svg|pdf|h5|hdf5|json|yaml|yml|csv|npz|tex|cpp|c|h|txt|sh|bib|sbatch|ipynb))\b",
+    r"(?:[\w./-]+/[\w./-]+|[\w.-]+\.(?:py|md|png|svg|pdf|h5|hdf5|json|yaml|yml|csv|tsv|npz|tex|cpp|c|h|txt|sh|bib|sbatch|ipynb|pt|toml|jpg|jpeg|dat|pkl|log|out))(?:#[\w./-]+)?\b",
     re.IGNORECASE,
 )
-_CLAIM_OR_RUN_ID_RE = re.compile(r"\b(?:[A-Z]{1,8}-\d{1,5}|run-[0-9a-f]{4,})\b")
+_CLAIM_OR_RUN_ID_RE = re.compile(
+    r"\b(?:[A-Z]{1,8}-\d{1,5}|run-[A-Za-z0-9_-]+|arXiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?)\b",
+    re.IGNORECASE,
+)
 _YEAR_TOKEN_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 _LONG_DECIMAL_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+\.\d{5,}\b")
 _MEDIUM_DECIMAL_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+\.\d{4,}\b")
@@ -2546,24 +2560,27 @@ _NUMERIC_LITERAL_RE = re.compile(r"(?<![A-Za-z0-9_])-?(?:\d+\.\d+|\d{2,})(?:[eE]
 _RAW_SNAKE_CODE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _ALLCAPS_ACRONYM_RE = re.compile(r"\b[A-Z]{3,6}\b")
 
-# Conservative allowlist of standard physics, mathematics, engineering, units, and computing
-# acronyms so undefined-shorthand checks never false-alarm on normal domain terms.
 _STANDARD_SCIENCE_ACRONYMS: frozenset[str] = frozenset(
     {
-        "III", "IV", "VI", "VII", "VIII", "IX", "XI", "XII",
-        "QEC", "DFT", "LP", "MILP", "SDP", "NMR", "FCC", "HCP", "BCC",
+        "III", "VII", "VIII", "XII",
+        "QEC", "DFT", "MILP", "SDP", "NMR", "FCC", "HCP", "BCC",
         "ODE", "PDE", "SDE", "SVD", "FFT", "IFFT", "GPU", "CPU", "RAM", "HPC",
-        "JSON", "HDF", "HDF5", "YAML", "TOML", "CSV", "NPZ", "PNG", "SVG", "PDF",
+        "JSON", "HDF", "YAML", "TOML", "CSV", "NPZ", "PNG", "SVG", "PDF",
         "API", "CLI", "SSH", "URL", "DOI", "DAG", "UUID", "UTF", "ASCII", "IEEE", "ISO",
         "QED", "QCD", "BCS", "MCMC", "DMRG", "MPS", "MPO", "VQE", "QAOA", "CNOT", "SWAP",
         "ISWAP", "CSS", "LDPC", "NISQ", "WKB", "RWA", "SNR", "TLS", "SQUID", "CPW",
         "PRL", "PRA", "PRB", "PRC", "PRD", "PRE", "PRX", "RMP", "REV", "AIP", "APS", "IOP",
-        "TDVP", "TEBD", "PEPS", "MERA", "CCSD", "QMC", "DQMC", "PIMC", "BFGS", "LBFGS",
-        "FEM", "FDM", "FVM", "PINN", "EFT", "CFT", "SUSY", "BSM", "QFT", "BKT", "BEC",
-        "DOS", "LDOS", "FGR", "GKSL", "CPTP", "POVM", "LOCC", "QKD", "GHZ", "EPR", "CHSH",
-        "BELL", "SAT", "MAXSAT", "TSP", "QMA", "BQP", "NP", "DNA", "RNA", "MRI", "LED",
+        "TDVP", "TEBD", "PEPS", "MERA", "CCSD", "QMC", "DQMC", "PIMC", "VMC", "DMC",
+        "BFGS", "LBFGS", "ADMM", "KKT", "FEM", "FDM", "FVM", "PINN", "EFT", "CFT", "SUSY",
+        "BSM", "QFT", "BKT", "BEC", "DOS", "LDOS", "FGR", "GKSL", "CPTP", "POVM", "LOCC",
+        "QKD", "GHZ", "EPR", "CHSH", "BELL", "SAT", "MAXSAT", "TSP", "QMA", "BQP",
+        "DNA", "RNA", "MRI", "LED", "PSD", "VNA", "AWG", "CPMG", "SPAM", "XXZ", "TFIM",
+        "GKP", "MWPM", "OTOC", "CQED", "SFF", "RMT", "GOE", "GUE", "AKLT", "SWT", "QST",
+        "IRB", "QPU", "IID", "CDF", "ADC", "DAC", "PLL", "PID", "UHV", "MBE", "THZ",
         "MAX", "MIN", "ALL", "NOT", "AND", "FOR", "THE", "NOTE", "TODO", "PASS", "FAIL",
-        "WARN", "ERR", "SIMD", "OMP", "MPI", "BLAS", "LAPACK", "ARPACK", "JAX", "CUDA",
+        "WARN", "ERR", "MUST", "ONLY", "ZERO", "BOTH", "EACH", "NEVER", "WHEN", "WITH",
+        "FROM", "INTO", "THAT", "THIS", "HAVE", "WILL",
+        "SIMD", "OMP", "MPI", "BLAS", "LAPACK", "ARPACK", "JAX", "CUDA",
         "LLVM", "GCC", "GNU", "BSD", "MIT", "FIG", "SEC", "APP", "REF", "RUN", "IDS",
         "KEY", "KEYS", "STD", "RMS", "MSE", "MAE", "RMSE", "FWHM", "LTI", "MIMO", "SISO",
         "FPGA", "ASIC", "MEMS", "STM", "AFM", "SEM", "TEM", "XRD", "XPS", "ARPES", "INS",
@@ -2573,11 +2590,11 @@ _STANDARD_SCIENCE_ACRONYMS: frozenset[str] = frozenset(
         "TRUE", "FALSE", "NONE", "OPEN", "CORE", "DRAFT", "MHZ", "KHZ", "MEV",
         "KEV", "GEV", "TEV", "KIB", "MIB", "GIB", "OHM", "ATM", "MOL", "WLOG", "IFF",
         "LHS", "RHS", "DOF", "DOFS", "PBC", "OBC", "FCI", "SCI", "SCF", "RHF", "UHF",
-        "MP2", "RPA", "GW", "BSE", "DMFT", "CPA", "VCA", "MBL", "ETH", "SYK",
-        "KZM", "KPZ", "NLSE", "GPE", "TDSE", "TISE", "LLG", "BVP", "IVP", "QR",
-        "LU", "GMRES", "BICG", "SOR", "ADI", "CFL", "WENO", "ENO", "SPH", "PIC", "DNS",
+        "RPA", "BSE", "DMFT", "CPA", "VCA", "MBL", "ETH", "SYK",
+        "KZM", "KPZ", "NLSE", "GPE", "TDSE", "TISE", "LLG", "BVP", "IVP",
+        "GMRES", "BICG", "SOR", "ADI", "CFL", "WENO", "ENO", "SPH", "PIC", "DNS",
         "LES", "RANS", "VOF", "LBM", "DEM", "NEMD", "AIMD", "NVE", "NVT", "NPT", "GCMC",
-        "RDF", "MSD", "VACF", "HMC", "NUTS", "ELBO", "KL", "JSD", "MLE", "MAP",
+        "RDF", "MSD", "VACF", "HMC", "NUTS", "ELBO", "JSD", "MLE", "MAP",
         "AIC", "BIC", "PCA", "ICA", "CCA", "SVM", "KNN", "CNN", "RNN", "LSTM", "GRU",
         "MLP", "GNN", "LLM", "LLMS", "SLM", "RAG", "RLHF", "PPO", "SGD", "ADAM",
         "NASA", "CERN", "NIST", "NSF", "DOE", "DARPA", "SIAM", "ACM", "AMS",
@@ -2594,7 +2611,6 @@ def _claim_has_duplicate_caption(
     node: ClaimNode,
     registry_figure_captions: Mapping[str, str],
 ) -> bool:
-    """Return True if an attached figure caption duplicates `node.summary` verbatim."""
     norm_summary = _normalize_prose_for_match(node.summary)
     if len(norm_summary) < 25:
         return False
@@ -2614,19 +2630,21 @@ def _strip_numeric_noise(text: str) -> str:
     cleaned = _URL_RE.sub(" ", text)
     cleaned = _FILE_OR_EXT_RE.sub(" ", cleaned)
     cleaned = _CLAIM_OR_RUN_ID_RE.sub(" ", cleaned)
+    cleaned = _LATEX_SUBSCRIPT_RE.sub(" ", cleaned)
     return _YEAR_TOKEN_RE.sub(" ", cleaned)
 
 
 def _claim_has_dense_numeric_prose(node: ClaimNode) -> bool:
-    """Conservatively detect prose paragraphs stuffed with inline numeric sweeps/ladders."""
     raw_stmt = _FENCED_CODE_RE.sub("\n\n", node.statement or "")
     raw_stmt = _DISPLAY_MATH_RE.sub("\n\n", raw_stmt)
     non_table_lines = [
-        ln for ln in raw_stmt.splitlines() if not ln.lstrip().startswith("|")
+        ln
+        for ln in raw_stmt.splitlines()
+        if not ln.lstrip().startswith("|") and not ln.lstrip().startswith("#")
     ]
     for para in re.split(r"\n\s*\n", "\n".join(non_table_lines)):
         stripped = para.strip()
-        if not stripped or stripped.startswith("#"):
+        if not stripped:
             continue
         cleaned = _strip_numeric_noise(stripped)
         long_decimals = _LONG_DECIMAL_RE.findall(cleaned)
@@ -2679,7 +2697,6 @@ def _build_upstream_prereq_map(
     nodes_by_id: Mapping[str, ClaimNode],
     edges: Sequence[KnowledgeEdge],
 ) -> dict[str, set[str]]:
-    """Map each claim ID to its transitive upstream prerequisite/supporting claim IDs."""
     direct_upstream: dict[str, set[str]] = defaultdict(set)
     prereq_kinds = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.VALID_IN}
     for edge in edges:
@@ -2713,11 +2730,11 @@ def _is_acronym_defined_locally(acronym: str, full_text: str) -> bool:
     patterns = (
         rf"\([^)\n]*\b{esc}\b[^)\n]*\)",
         rf"\b{esc}\s*\([^)\n]{{3,}}\)",
-        rf"\b{esc}\s*(?:is|denotes|stands\s+for|refers\s+to|means|:|=|—|--)",
-        rf"(?:called|termed|denoted|abbreviated|named)\s+[\"']?{esc}[\"']?",
+        rf"\b{esc}\s*(?:(?:is|denotes|stands\s+for|refers\s+to|means)\b|:|=|—|--)",
+        rf"(?:[Cc]alled|[Tt]ermed|[Dd]enoted|[Aa]bbreviated|[Nn]amed)\s+[\"']?{esc}[\"']?",
         rf"[\"']{esc}[\"']",
     )
-    return any(re.search(pat, full_text, flags=re.IGNORECASE) for pat in patterns)
+    return any(re.search(pat, full_text) for pat in patterns)
 
 
 def _find_undefined_shorthand_tokens(
@@ -2727,14 +2744,14 @@ def _find_undefined_shorthand_tokens(
     conventions_text: str,
     claim_id_tokens: set[str],
 ) -> list[str]:
-    """Conservatively detect raw snake_case code tokens or unexplained coined acronyms in prose."""
     raw_full = "\n".join(p for p in (node.title, node.summary, node.statement) if p)
     if not raw_full.strip():
         return []
     prose = _FENCED_CODE_RE.sub(" ", raw_full)
+    prose = _INLINE_CODE_RE.sub(" ", prose)
     prose = _DISPLAY_MATH_RE.sub(" ", prose)
     prose = _INLINE_MATH_RE.sub(" ", prose)
-    prose = _INLINE_CODE_RE.sub(" ", prose)
+    prose = _PANDOC_OR_LATEX_REF_RE.sub(" ", prose)
     prose = _URL_RE.sub(" ", prose)
     prose = _FILE_OR_EXT_RE.sub(" ", prose)
     prose = _CLAIM_OR_RUN_ID_RE.sub(" ", prose)
@@ -2749,7 +2766,6 @@ def _find_undefined_shorthand_tokens(
     flagged: list[str] = []
     seen: set[str] = set()
 
-    # 1. Raw snake_case code identifiers outside math/code/file paths
     for tok in _RAW_SNAKE_CODE_RE.findall(prose):
         if tok in seen:
             continue
@@ -2758,7 +2774,6 @@ def _find_undefined_shorthand_tokens(
         seen.add(tok)
         flagged.append(tok)
 
-    # 2. Unexplained non-standard ALL-CAPS acronyms (3–6 letters)
     for acr in _ALLCAPS_ACRONYM_RE.findall(prose):
         if acr in seen or acr in _STANDARD_SCIENCE_ACRONYMS or acr in claim_id_tokens:
             continue

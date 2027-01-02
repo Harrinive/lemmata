@@ -15,7 +15,7 @@ Each medium has one clear job; make them work together without stepping on each 
   Leave convergence ladders, multi-instance sweeps, parameter grids, and long decimal tables
   in plots, tracked runs, and backing `lemmata/notes/*.md` Lab Notes. When a reader may want
   the full table or exact intermediate values, point naturally to the linked Lab Note or run
-  (e.g., *"the depth-by-depth ladder and rational margins are recorded in the linked Lab Note"*)
+  (e.g., *"the cutoff-by-cutoff convergence ladder and residual table are recorded in the linked Lab Note"*)
   rather than copying those numbers into prose — without citing `.lemmata/`, tool names, or
   raw UUIDs.
 - **Prose tells the physics story (`summary` = Slide, `statement` = Speaker Notes):**
@@ -25,8 +25,8 @@ Each medium has one clear job; make them work together without stepping on each 
   - `statement`: Lead with the physical mechanism, scope, takeaway, and counterintuitive
     trends or surprises in short, scannable paragraphs. Keep the headline numbers needed to
     anchor the claim (rounded to meaningful digits unless exact high precision or a tight
-    margin *is* the result, such as separating an asymptotic bound from an infeasibility
-    point). **Do not over-correct** into vague prose that drops key bounds or makes a claim
+    margin *is* the result, such as resolving two closely spaced phase boundaries or
+    thresholds). **Do not over-correct** into vague prose that drops key bounds or makes a claim
     uncheckable.
 - **Display math (`$$...$$`) carries exact mathematical relations:**
   Put nontrivial equations, symmetries, and bounds in clean display math instead of narrating
@@ -44,8 +44,8 @@ Each medium has one clear job; make them work together without stepping on each 
 
 ### Upstream-or-Local Definition Closure & Forward Understanding
 - **Define every non-standard term, acronym, shorthand, or symbol at least once** — either in
-  `conventions`, in an upstream prerequisite claim (check `edges` and `statement_excerpt` in
-  `existing_claims_digest`), or before/at first use in this claim (`where ...`).
+  `conventions`, in an upstream prerequisite claim, or before/at first use in this claim
+  (`where ...`).
 - **Tell the story forward:** Introduce what an object or regime means before its formula;
   narrate multi-stage mechanisms cause-to-effect (one stage per clause, never compressing a
   multi-stage chain into a leading condition clause).
@@ -79,8 +79,8 @@ Each medium has one clear job; make them work together without stepping on each 
   `<= 10` plain words stating what passes across the arrow.
 - **Clean LaTeX & symbol typography:** Use single-backslash LaTeX after JSON decoding
   (`$...$`, `$$...$$`, `\frac`, `\cos`, `\ge` — one JSON escape `\\frac`, never double-escaped
-  `\\\\frac`). Use italic for variables/indices (`$x^*, N_z$`) and roman (`\mathrm{...}`) for
-  fixed word-like labels/subscripts (`$u_{\mathrm{lo}}, p_{\mathrm{c}}$`). Never leak raw
+  `\\\\frac`). Use italic for variables/indices (`$E_n, k_z$`) and roman (`\mathrm{...}`) for
+  fixed word-like labels/subscripts (`$T_{\mathrm{c}}, \Delta_{\mathrm{min}}$`). Never leak raw
   code identifiers, tool names, `.lemmata/` paths, or UUIDs into titles, prose, captions, or
   `regime`.
 

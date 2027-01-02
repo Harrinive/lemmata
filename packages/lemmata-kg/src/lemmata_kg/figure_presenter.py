@@ -358,15 +358,23 @@ def _build_presenter_prompt(
     try:
         eng = KnowledgeGraphEngine(root)
         for node in eng.list_nodes():
-            if claim_id and node.id != claim_id:
+            if claim_id:
+                if node.id != claim_id:
+                    continue
+            elif (
+                node.status.value in {"superseded", "refuted", "quarantined"}
+                or node.priority.value == "archived"
+            ):
                 continue
-            attached = [
-                rel
-                for a in node.artifacts
-                if a.file
-                and (rel := resolve_workspace_file(root, a.file)) is not None
-                and rel in fig_set
-            ]
+            attached = list(
+                dict.fromkeys(
+                    rel
+                    for a in node.artifacts
+                    if a.file
+                    and (rel := resolve_workspace_file(root, a.file)) is not None
+                    and rel in fig_set
+                )
+            )
             if attached:
                 claim_context.append(
                     {
