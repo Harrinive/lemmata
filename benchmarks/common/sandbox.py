@@ -30,7 +30,19 @@ ArmName = Literal["baseline", "lemmata"]
 REPO_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_BENCHMARKS_DIR = Path.home() / "Documents" / "Programs" / "lemmata-benchmarks"
 FIGURE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp", ".pdf"})
-_IGNORED_WALK_PARTS = frozenset({".lemmata", ".git", ".agents", ".venv", "__pycache__"})
+_IGNORED_WALK_PARTS = frozenset(
+    {
+        ".lemmata",
+        ".git",
+        ".agents",
+        ".venv",
+        "venv",
+        "site-packages",
+        "dist-packages",
+        "pydeps",
+        "__pycache__",
+    }
+)
 
 _STRIPPED_ENV_KEYS = (
     "LEMMATA_ROOT",
@@ -107,13 +119,19 @@ def resolve_lemmata_cli_bin(repo_root: Path = REPO_ROOT) -> str:
 def discover_workspace_figures(workspace_dir: Path) -> list[str]:
     """Return sorted relative POSIX paths for figure files inside `workspace_dir`."""
     found: list[str] = []
-    for fp in workspace_dir.rglob("*"):
-        if not fp.is_file() or fp.suffix.lower() not in FIGURE_SUFFIXES:
-            continue
-        rel = fp.relative_to(workspace_dir)
-        if any(part in _IGNORED_WALK_PARTS for part in rel.parts):
-            continue
-        found.append(rel.as_posix())
+    root = workspace_dir.resolve()
+    for dirpath, dirnames, filenames in os.walk(root):
+        base = Path(dirpath)
+        dirnames[:] = sorted(
+            d
+            for d in dirnames
+            if d not in _IGNORED_WALK_PARTS and not (base / d / "pyvenv.cfg").is_file()
+        )
+        for fname in sorted(filenames):
+            fp = base / fname
+            if fp.suffix.lower() not in FIGURE_SUFFIXES or not fp.is_file():
+                continue
+            found.append(fp.relative_to(root).as_posix())
     found.sort()
     return found
 

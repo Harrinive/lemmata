@@ -98,6 +98,10 @@ _IGNORED_SCAN_DIRS = frozenset(
     {
         ".git",
         ".venv",
+        "venv",
+        "site-packages",
+        "dist-packages",
+        "pydeps",
         LEMMATA_DIR,
         LOCAL_STATE_DIR,
         "node_modules",
@@ -672,8 +676,13 @@ def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
     root_resolved = project_root.resolve()
     found: dict[str, float] = {}
     for dirpath, dirnames, filenames in os.walk(root_resolved):
+        base = Path(dirpath)
         dirnames[:] = sorted(
-            d for d in dirnames if d not in _IGNORED_SCAN_DIRS and not d.startswith(".")
+            d
+            for d in dirnames
+            if d not in _IGNORED_SCAN_DIRS
+            and not d.startswith(".")
+            and not (base / d / "pyvenv.cfg").is_file()
         )
         for fname in sorted(filenames):
             suffix = Path(fname).suffix.lower()
@@ -1943,6 +1952,23 @@ def _has_passing_receipt_grounding(
     return select_claim_receipt(root, artifacts, receipt_id=proposal.receipt_id) is not None
 
 
+def _regimes_conflict(
+    regime_a: Mapping[str, Any],
+    regime_b: Mapping[str, Any],
+) -> bool:
+    """Return True when two normalized regimes share a key with conflicting values."""
+    norm_a = normalize_regime_values(dict(regime_a))
+    norm_b = normalize_regime_values(dict(regime_b))
+    for key in set(norm_a) & set(norm_b):
+        va, vb = norm_a[key], norm_b[key]
+        if isinstance(va, (int, float)) and not isinstance(va, bool) and isinstance(vb, (int, float)) and not isinstance(vb, bool):
+            if float(va) != float(vb):
+                return True
+        elif str(va).strip().lower() != str(vb).strip().lower():
+            return True
+    return False
+
+
 def _find_jaccard_duplicate(
     proposal: ClaimProposalDelta,
     existing_nodes: Sequence[ClaimNode],
@@ -1956,6 +1982,8 @@ def _find_jaccard_duplicate(
 
     for node in existing_nodes:
         if node.status == EpistemicStatus.SUPERSEDED:
+            continue
+        if _regimes_conflict(proposal.regime, node.regime):
             continue
         node_title = node.title.strip()
         node_stmt = node.statement.strip()

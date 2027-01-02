@@ -80,6 +80,10 @@ _SKIP_DIRS = frozenset(
     {
         ".git",
         ".venv",
+        "venv",
+        "site-packages",
+        "dist-packages",
+        "pydeps",
         ".latex-out",
         LEMMATA_DIR,
         LOCAL_STATE_DIR,
@@ -1202,7 +1206,7 @@ def scan_research_corpus(
         for d in sorted(dirnames):
             # Skip hidden/build/Lemmata-state directories; still harvest compiled figure images
             # (`.png`/`.svg`, never `.tex`/`.pdf`/build clutter) from direct `.latex-out/` dirs.
-            if d in _SKIP_DIRS or d.startswith("."):
+            if d in _SKIP_DIRS or d.startswith(".") or (curr_dir / d / "pyvenv.cfg").is_file():
                 skipped_dirs_seen.add(d)
                 if d in _FIGURE_BUILD_DIRS and (in_figure_subtree or curr_tex_stems):
                     raw_paths.extend(

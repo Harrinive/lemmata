@@ -518,3 +518,26 @@ def test_figure_presenter_protects_claims_and_applies_captions_via_engine_and_st
     res_rogue = run_figure_presenter(tmp_path, mode="always", backend="agy", runner=rogue_claim_edit)
     assert res_rogue.immutability_ok is False
     assert any("lemmata/claims/C-ACC.md" in v for v in res_rogue.violations)
+
+
+@pytest.mark.unit
+def test_figure_presenter_ignores_vendor_venv_and_pydeps_directories(tmp_path: Path) -> None:
+    from lemmata_kg.figure_presenter import collect_figure_polish_targets
+
+    (tmp_path / "lemmata" / "claims").mkdir(parents=True)
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs" / "physics.png").write_bytes(b"png")
+    for bad in (
+        tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "customenv" / "share" / "icon.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (tmp_path / "scratch" / "customenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (tmp_path / "scratch" / "customenv" / "plot_vendor.py").write_text(
+        "import matplotlib.pyplot as plt\nplt.savefig('icon.png')\n", encoding="utf-8"
+    )
+    figures, scripts, _claim_map, _uncaptioned = collect_figure_polish_targets(tmp_path)
+    assert figures == ["figs/physics.png"]
+    assert all("customenv" not in s for s in scripts)

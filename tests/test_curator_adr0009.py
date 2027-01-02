@@ -1979,3 +1979,55 @@ def test_pr13_backtracks_recovers_entries_after_unclosed_html_comment_and_heals_
     assert "-->" in raw_healed
     loaded_healed = load_backtracks(bt_heal)
     assert [e.id for e in loaded_healed] == ["BT-002"]
+
+
+@pytest.mark.unit
+def test_jaccard_dedup_vetoes_conflicting_regimes_and_figure_scan_skips_vendor_dirs(
+    tmp_path: Path,
+) -> None:
+    from lemmata_kg.curator import _discover_workspace_figures, _find_jaccard_duplicate
+
+    existing = ClaimNode(
+        id="N3-CERT-01",
+        title="Certified finite-N bound tightens substantially over the baseline",
+        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
+        status=EpistemicStatus.DRAFT,
+        regime={"N": 3, "B": 90},
+    )
+    diff_regime = ClaimProposalDelta(
+        id="N4-CERT-01",
+        title="Certified finite-N bound tightens substantially over the baseline",
+        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
+        regime={"N": 4, "B": 90},
+    )
+    same_regime = ClaimProposalDelta(
+        id="N3-DUP-01",
+        title="Certified finite-N bound tightens substantially over the baseline",
+        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
+        regime={"N": 3.0, "B": 90},
+    )
+    disjoint_regime = ClaimProposalDelta(
+        id="N3-ALT-01",
+        title="Certified finite-N bound tightens substantially over the baseline",
+        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
+        regime={"variant": "a"},
+    )
+    assert _find_jaccard_duplicate(diff_regime, [existing]) is None
+    assert _find_jaccard_duplicate(same_regime, [existing]) is existing
+    assert _find_jaccard_duplicate(disjoint_regime, [existing]) is existing
+
+    ws = tmp_path / "ws_vendor_figs"
+    (ws / "figs").mkdir(parents=True)
+    (ws / "figs" / "real.png").write_bytes(b"png")
+    for bad in (
+        ws / "scratch" / "venv" / "lib" / "python3.12" / "site-packages" / "scipy" / "dots.png",
+        ws / "scratch" / "pydeps" / "scipy" / "dots.png",
+        ws / "scratch" / "dist-packages" / "pkg" / "icon.png",
+        ws / "scratch" / "myenv" / "lib" / "dots.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (ws / "scratch" / "myenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+
+    discovered = _discover_workspace_figures(ws)
+    assert list(discovered.keys()) == ["figs/real.png"]

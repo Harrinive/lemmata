@@ -691,3 +691,21 @@ def test_openphysics_adapter_honors_check_timeout_above_600s(
     task_clamped = adapter.load_tasks(dataset_dir, ["long-check"])[0]
     adapter.grade(task_clamped, sandbox, dataset_dir)
     assert seen_timeouts == [1800.0, 600.0, 3600.0]
+
+
+@pytest.mark.unit
+def test_discover_workspace_figures_ignores_vendor_and_pyvenv_dirs(tmp_path: Path) -> None:
+    from benchmarks.common.sandbox import discover_workspace_figures
+
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs" / "signal.png").write_bytes(b"png")
+    for bad in (
+        tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "dist-packages" / "pkg" / "icon.png",
+        tmp_path / "scratch" / "alt_env" / "dots.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (tmp_path / "scratch" / "alt_env" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    assert discover_workspace_figures(tmp_path) == ["figs/signal.png"]

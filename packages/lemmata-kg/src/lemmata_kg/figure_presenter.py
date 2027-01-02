@@ -41,7 +41,20 @@ _IMMUTABLE_DATA_SUFFIXES = frozenset(
 _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp", ".pdf"})
 _UNATTACHED_DISK_FIGURE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", ".webp"})
 _IGNORED_DIRS = frozenset(
-    {".git", ".venv", ".lemmata", "node_modules", "__pycache__", ".mypy_cache", ".pytest_cache", ".ruff_cache"}
+    {
+        ".git",
+        ".venv",
+        "venv",
+        "site-packages",
+        "dist-packages",
+        "pydeps",
+        ".lemmata",
+        "node_modules",
+        "__pycache__",
+        ".mypy_cache",
+        ".pytest_cache",
+        ".ruff_cache",
+    }
 )
 _UNATTACHED_SKIP_DIRS = _IGNORED_DIRS | frozenset(
     {".agents", "lemmata", "build", "dist", "out", "docs", "paper", "manuscript", "literature", "references"}
@@ -260,8 +273,13 @@ def collect_figure_polish_targets(
     if study_id is None and claim_id is None:
         active_fig_set = set(figures)
         for dirpath, dirnames, filenames in os.walk(root):
+            base = Path(dirpath)
             dirnames[:] = sorted(
-                d for d in dirnames if d not in _UNATTACHED_SKIP_DIRS and not d.startswith(".")
+                d
+                for d in dirnames
+                if d not in _UNATTACHED_SKIP_DIRS
+                and not d.startswith(".")
+                and not (base / d / "pyvenv.cfg").is_file()
             )
             for fname in sorted(filenames):
                 if Path(fname).suffix.lower() not in _UNATTACHED_DISK_FIGURE_SUFFIXES:
@@ -285,8 +303,14 @@ def collect_figure_polish_targets(
     fig_basenames = {Path(f).name for f in figures}
     if figures:
         for dirpath, dirnames, filenames in os.walk(root):
+            base = Path(dirpath)
             dirnames[:] = sorted(
-                d for d in dirnames if d not in _IGNORED_DIRS and d != "lemmata" and not d.startswith(".")
+                d
+                for d in dirnames
+                if d not in _IGNORED_DIRS
+                and d != "lemmata"
+                and not d.startswith(".")
+                and not (base / d / "pyvenv.cfg").is_file()
             )
             for fname in sorted(filenames):
                 if not fname.endswith(".py"):

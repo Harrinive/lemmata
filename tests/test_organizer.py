@@ -2862,3 +2862,28 @@ def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup
     assert any("Unexplained local shorthand" in w for w in warns)
     assert any("duplicates summary verbatim" in w for w in warns)
 
+
+@pytest.mark.unit
+def test_organizer_skips_vendor_venv_pydeps_and_pyvenv_cfg_dirs(tmp_path: Path) -> None:
+    from lemmata_kg.organizer import scan_research_corpus
+
+    (tmp_path / "figs").mkdir()
+    (tmp_path / "figs" / "main.png").write_bytes(b"png")
+    for bad in (
+        tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "myvenv" / "share" / "icon.png",
+    ):
+        bad.parent.mkdir(parents=True, exist_ok=True)
+        bad.write_bytes(b"png")
+    (tmp_path / "scratch" / "myvenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+
+    survey = scan_research_corpus(tmp_path)
+    all_files = [
+        f
+        for fam in survey.families
+        for f in (fam.canonical_files + fam.supporting_files + fam.superseded_files)
+    ]
+    assert "figs/main.png" in all_files
+    assert all("dots.png" not in f and "icon.png" not in f for f in all_files)
+
