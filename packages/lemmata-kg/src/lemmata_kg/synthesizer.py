@@ -55,6 +55,7 @@ from lemmata_core.config import BACKTRACKS_REL, CLAIMS_REL, LENSES_REL
 from lemmata_core.models import ClaimPriority
 from pydantic import BaseModel, Field
 
+from lemmata_kg.curator import load_presentation_craft
 from lemmata_kg.engine import KnowledgeGraphEngine
 from lemmata_kg.markdown_store import parse_claim_markdown
 from lemmata_kg.organizer import (
@@ -796,7 +797,8 @@ def _build_stage3_editor_prompt(
         "text or valid `$...$` math (no `snake_case` slugs or bare `{}` outside `$...$`).\n"
         "7. **Mandatory Self-Audit:** Inspect the inline `structural_warnings` returned by `record_claims` "
         "at the end of Stage 3 and resolve any reported structural issues before finishing.\n"
-        "8. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files."
+        "8. **Black-Box Rule:** Never read `~/.acpira/plugins`, `workspace_bin.json`, or workbench source files.\n\n"
+        + load_presentation_craft()
     )
 
 
@@ -916,10 +918,16 @@ def _build_cold_referee_prompt(
         "'Prove/Show/Define', Title-Case noun stacks, or 'method and result' bundles glued with 'and').\n"
         "   - `verbose_edge_notes`: omit edge `note` when titles already show the link, or trim to `<= 10` plain "
         "words stating what crosses the arrow (never summarize an endpoint).\n"
-        "   - `figure_source_without_image_ids`, `uncaptioned_figure_claim_ids`, & `unillustrated_workspace_figures`: "
+        "   - `figure_source_without_image_ids`, `uncaptioned_figure_claim_ids`, `duplicate_caption_claim_ids`, & `unillustrated_workspace_figures`: "
         "attach `.png`/`.svg`/`.jpg` images or standalone TikZ `.tex` figures (not `caption.tex`/READMEs) "
-        "directly to the claims they illustrate, each with a concise reading-key `label` stating what axes "
-        "(units/denominators), plotted controls/series, and fixed setup show.\n"
+        "directly to the claims they illustrate, each with a concise figure-first `label` stating what axes "
+        "(units/denominators), plotted controls/series, and fixed setup show plus a short complementary takeaway "
+        "(never copying the claim `summary` verbatim).\n"
+        "   - `dense_numeric_statement_ids` & `undefined_shorthand_claim_ids`: rewrite number-soup prose "
+        "paragraphs into a coherent physical story (leaving full convergence ladders and sweeps in linked "
+        "Lab Notes or figures while keeping genuine headline bounds/margins), ensure text actively uses "
+        "attached figures without repeating captions, and define every non-standard term, acronym, or symbol "
+        "at least once in `conventions.yaml`, an upstream prerequisite claim, or locally before use.\n"
         "   - `cluster_hygiene_issues`: consolidate into 3-7 concise Title-Case conceptual themes "
         "(zero singletons, zero raw kebab-case folder slugs, shared foundations in the earliest cluster).\n"
         "   - `stub_or_boilerplate_ids`: fold tiny empty stubs (< 180 B) or pure style files into a "
@@ -1009,7 +1017,8 @@ def _build_stage4_pruner_prompt(
         "`caveat_as_supports_edges`, `priority_inversion_edges`, `antiparallel_edge_pairs`, "
         "`cluster_hygiene_issues`, `stub_or_boilerplate_ids`, `long_core_title_ids`, "
         "`long_supporting_title_ids`, `compound_title_ids`, `meta_verb_title_ids`, `verbose_edge_notes`, "
-        "`uncaptioned_figure_claim_ids`, `archived_stale_ids`, `archived_without_lineage_ids`\n"
+        "`uncaptioned_figure_claim_ids`, `duplicate_caption_claim_ids`, `dense_numeric_statement_ids`, "
+        "`undefined_shorthand_claim_ids`, `archived_stale_ids`, `archived_without_lineage_ids`\n"
         "   - `has_dependency_cycle` (if a cycle edge must be removed, edit the outgoing edge in "
         f"`{CLAIMS_REL}/<source_id>.md` cleanly and re-audit)\n"
         "   - `misprioritized_archived_ids` (never leave `superseded`/`refuted`/`quarantined` at `core`)\n"

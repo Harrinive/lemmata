@@ -681,3 +681,42 @@ def test_mcp_ground_citation_tool_online_fallback_schema_and_dedup(
         assert bad_limit["error_type"] == "ValueError"
     finally:
         mock_client.close()
+
+
+@pytest.mark.unit
+def test_pr13_crossref_and_arxiv_utf8_decoding_html_entities_and_mojibake_repair() -> None:
+    """PR #13: CrossRef/arXiv decoding handles raw UTF-8, HTML entities, and Latin-1/UTF-8 mojibake."""
+    utf8_json = json.dumps(
+        {
+            "message": {
+                "DOI": "10.1234/example.1999",
+                "title": ["SchrÃ¶dinger &amp; oscillator bounds"],
+                "author": [{"given": "LÃ¡szlÃ³", "family": "KovÃ¡cs"}],
+                "published-print": {"date-parts": [[1999]]},
+                "abstract": "<jats:p>Bounds for Z&sup2; lattices by LÃ¡szlÃ³ KovÃ¡cs.</jats:p>",
+            }
+        },
+        ensure_ascii=False,
+    ).encode("utf-8")
+
+    # Simulate a server omitting charset on application/json (or sending UTF-8 bytes)
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "api.crossref.org" in str(request.url):
+            return httpx.Response(
+                200,
+                content=utf8_json,
+                headers={"content-type": "application/json"},
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        adapter = ZoteroArxivAdapter(http_client=client, min_arxiv_interval=0.0)
+        rec = adapter.lookup_doi("10.1234/example.1999")
+        assert rec is not None
+        assert rec.authors == ["László Kovács"]
+        assert rec.key == "Kovacs1999"
+        assert rec.title == "Schrödinger & oscillator bounds"
+        assert rec.excerpt is not None and "László Kovács" in rec.excerpt
+    finally:
+        client.close()

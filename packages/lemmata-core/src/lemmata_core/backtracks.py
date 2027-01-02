@@ -31,12 +31,16 @@ _RECONSIDER_RE = re.compile(
 )
 
 
+_SCAFFOLD_EXAMPLE_TITLE = "under-resolved grid at strong coupling"
+_CLOSE_COMMENT_MARKER = "-->"
+
+
 def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool]:
     out: list[str] = []
     pos = 0
     while pos < len(line):
         if in_comment:
-            end_idx = line.find("-->", pos)
+            end_idx = line.find(_CLOSE_COMMENT_MARKER, pos)
             if end_idx == -1:
                 return "".join(out), True
             pos = end_idx + 3
@@ -52,6 +56,31 @@ def _strip_html_comments_line(line: str, in_comment: bool) -> tuple[str, bool]:
     return "".join(out), in_comment
 
 
+def _has_unclosed_html_comment(raw_text: str) -> bool:
+    """Return True if `raw_text` ends inside an unclosed `<!--` outside fenced code blocks."""
+    in_fence: tuple[str, int] | None = None
+    in_comment = False
+    for raw_line in raw_text.splitlines():
+        if in_fence is not None:
+            fchar, flen = in_fence
+            stripped_close = raw_line.strip()
+            if (
+                len(raw_line) - len(raw_line.lstrip(" ")) <= 3
+                and stripped_close
+                and set(stripped_close) == {fchar}
+                and len(stripped_close) >= flen
+            ):
+                in_fence = None
+            continue
+        visible, in_comment = _strip_html_comments_line(raw_line, in_comment)
+        if in_comment:
+            continue
+        fm = _OPEN_FENCE_RE.match(visible)
+        if fm and not (fm.group(1)[0] == "`" and "`" in fm.group(2)):
+            in_fence = (fm.group(1)[0], len(fm.group(1)))
+    return in_comment
+
+
 def _scan_backtracks_markdown(
     raw_text: str,
 ) -> tuple[list[str], list[tuple[str, str, list[str], bool]]]:
@@ -61,8 +90,18 @@ def _scan_backtracks_markdown(
     in_fence: tuple[str, int, bool] | None = None
     yaml_buf: list[str] = []
     in_comment = False
+    in_unclosed_comment = False
 
-    for raw_line in raw_text.splitlines():
+    lines = raw_text.splitlines()
+    # Precompute which line indices still have a `-->` on or after them so an unclosed
+    # `<!--` (e.g., when an agent deletes the scaffold's closing `-->`) never swallows
+    # real entries written below it.
+    last_close_line = -1
+    for idx, ln in enumerate(lines):
+        if _CLOSE_COMMENT_MARKER in ln:
+            last_close_line = idx
+
+    for idx, raw_line in enumerate(lines):
         if in_fence is not None:
             fchar, flen, is_bt_yaml = in_fence
             stripped_close = raw_line.strip()
@@ -82,7 +121,36 @@ def _scan_backtracks_markdown(
                 yaml_buf.append(raw_line)
             continue
 
-        visible, in_comment = _strip_html_comments_line(raw_line, in_comment)
+        if in_unclosed_comment:
+            fm_recover = _OPEN_FENCE_RE.match(raw_line)
+            hm_recover = _PROSE_HEADING_RE.match(raw_line)
+            is_real_yaml_fence = bool(
+                fm_recover
+                and fm_recover.group(1)[0] == "`"
+                and "`" not in fm_recover.group(2)
+                and _YAML_BACKTRACK_INFO_RE.match(fm_recover.group(2))
+            )
+            is_real_bt_heading = bool(
+                hm_recover
+                and ((hm_recover.group(2) or hm_recover.group(3) or "").strip().lower()
+                     != _SCAFFOLD_EXAMPLE_TITLE)
+            )
+            if is_real_yaml_fence or is_real_bt_heading:
+                in_unclosed_comment = False
+                in_comment = False
+            else:
+                continue
+
+        visible, next_in_comment = _strip_html_comments_line(raw_line, in_comment)
+        if next_in_comment and idx >= last_close_line:
+            # This `<!--` has no matching `-->` anywhere before EOF; skip scaffold stub
+            # lines until the first real backtrack heading or `yaml backtrack` fence.
+            in_unclosed_comment = True
+            in_comment = False
+            if not visible.strip():
+                continue
+        else:
+            in_comment = next_in_comment
         if not visible.strip():
             if current_prose is not None:
                 current_prose[2].append("")
@@ -197,7 +265,10 @@ def append_backtrack(path: Path, entry: BacktrackEntry) -> None:
         )
     else:
         existing_tail = path.read_text(encoding="utf-8", errors="ignore")
-        if existing_tail and not existing_tail.endswith("\n\n"):
+        if existing_tail and _has_unclosed_html_comment(existing_tail):
+            sep = "" if existing_tail.endswith("\n") else "\n"
+            prefix = f"{sep}-->\n\n"
+        elif existing_tail and not existing_tail.endswith("\n\n"):
             prefix = "\n" if existing_tail.endswith("\n") else "\n\n"
     yaml_payload = yaml.safe_dump(entry.model_dump(mode="json"), sort_keys=False).strip()
     fence = _backtrack_fence(yaml_payload)
