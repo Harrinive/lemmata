@@ -834,18 +834,40 @@ def test_kg_audit_supersedes_aligned_with_dependency_chain_is_acyclic(tmp_path: 
             ),
             actor="agent",
         )
-    # Dependency flow: BASE-01 -> GEOM-02 -> OBST-02 -> CERT-02
     eng.add_edge(KnowledgeEdge(source="GEOM-02", target="BASE-01", kind=EdgeKind.DEPENDS_ON))
     eng.add_edge(KnowledgeEdge(source="GEOM-02", target="OBST-02", kind=EdgeKind.SUPPORTS))
     eng.add_edge(KnowledgeEdge(source="CERT-02", target="OBST-02", kind=EdgeKind.DEPENDS_ON))
-    # Supersession flow: target -> source (BASE-01 -> CERT-02), aligned with dependency chain
     eng.add_edge(KnowledgeEdge(source="CERT-02", target="BASE-01", kind=EdgeKind.SUPERSEDES))
 
     audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
     assert audit.causal_cycle_ids == []
     assert audit.has_dependency_cycle is False
 
-    # Reversing supersedes to BASE-01 --supersedes--> CERT-02 opposes the dependency chain
+    from lemmata_kg.organizer import derive_core_order
+
+    core_nodes = [
+        ClaimNode(
+            id="OLD-CORE",
+            kind=ClaimKind.NUMERIC,
+            title="Initial core bound",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Baseline core result",
+            artifacts=[ArtifactRef(file="note.md")],
+        ),
+        ClaimNode(
+            id="NEW-CORE",
+            kind=ClaimKind.NUMERIC,
+            title="Refined core bound",
+            status=EpistemicStatus.ACCEPTED,
+            priority=ClaimPriority.CORE,
+            priority_rationale="Superseding core result",
+            artifacts=[ArtifactRef(file="note.md")],
+        ),
+    ]
+    core_edges = [KnowledgeEdge(source="NEW-CORE", target="OLD-CORE", kind=EdgeKind.SUPERSEDES)]
+    assert derive_core_order(core_nodes, core_edges) == ["OLD-CORE", "NEW-CORE"]
+
     eng.remove_edge("CERT-02", "BASE-01", EdgeKind.SUPERSEDES)
     eng.add_edge(KnowledgeEdge(source="BASE-01", target="CERT-02", kind=EdgeKind.SUPERSEDES))
     audit_rev = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)

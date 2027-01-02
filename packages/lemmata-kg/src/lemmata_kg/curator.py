@@ -281,6 +281,19 @@ class ClaimProposalDelta(BaseModel):
     receipt_id: str | None = None
     rationale: str = ""
 
+    @model_validator(mode="before")
+    @classmethod
+    def _drop_blank_optional_enums(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        out = dict(data)
+        for key in ("kind", "status", "priority"):
+            if key in out and (
+                out[key] is None or (isinstance(out[key], str) and not out[key].strip())
+            ):
+                out.pop(key)
+        return out
+
     @field_validator("status", mode="before")
     @classmethod
     def _normalize_status(cls, value: Any) -> EpistemicStatus:
@@ -1992,15 +2005,56 @@ def _norm_workspace_rel_path(root: Path, raw_path: str) -> str:
     return re.sub(r"^(?:\./)+", "", raw_path.strip().replace("\\", "/"))
 
 
+def _is_eligible_backfill_run(run: RunCard, claim_status: EpistemicStatus) -> bool:
+    if not run.run_id:
+        return False
+    if claim_status == EpistemicStatus.REFUTED:
+        return True
+    if run.status == RunStatus.SUCCESS:
+        return True
+    return run.status == RunStatus.CANCELLED and bool(
+        run.observables or run.data_files or run.figures
+    )
+
+
+def _mentions_file_token(haystack_lower: str, token_lower: str) -> bool:
+    if not token_lower:
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9_./-])(?:\./)?{re.escape(token_lower)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
+            haystack_lower,
+        )
+        is not None
+    )
+
+
+def _mentions_run_id(haystack: str, run_id: str) -> bool:
+    if not run_id:
+        return False
+    return (
+        re.search(
+            rf"(?<![A-Za-z0-9_.-]){re.escape(run_id)}(?![A-Za-z0-9_-]|\.[A-Za-z0-9_])",
+            haystack,
+        )
+        is not None
+    )
+
+
 def _backfill_numeric_run_id(
     root: Path,
     proposal: ClaimProposalDelta,
     validated_arts: list[ArtifactRef],
     eff_evidence: EvidenceBundle | None,
+    *,
+    claim_kind: ClaimKind | None = None,
+    claim_status: EpistemicStatus | None = None,
 ) -> list[ArtifactRef]:
     """Attach a unique matching run_id onto numeric claims when Stage B omitted run provenance."""
+    effective_kind = claim_kind if claim_kind is not None else proposal.kind
+    effective_status = claim_status if claim_status is not None else proposal.status
     if (
-        proposal.kind != ClaimKind.NUMERIC
+        effective_kind != ClaimKind.NUMERIC
         or eff_evidence is None
         or not eff_evidence.new_runs
         or any(a.run_id for a in validated_arts)
@@ -2010,14 +2064,20 @@ def _backfill_numeric_run_id(
     if not art_files:
         return validated_arts
 
-    if proposal.status == EpistemicStatus.REFUTED:
-        candidate_pools: tuple[list[RunCard], ...] = (list(eff_evidence.new_runs),)
+    if effective_status == EpistemicStatus.REFUTED:
+        candidate_pools: tuple[list[RunCard], ...] = (
+            [mr for mr in eff_evidence.new_runs if mr.run_id],
+        )
     else:
-        success_runs = [mr for mr in eff_evidence.new_runs if mr.status == RunStatus.SUCCESS]
+        success_runs = [
+            mr for mr in eff_evidence.new_runs if mr.run_id and mr.status == RunStatus.SUCCESS
+        ]
         cancelled_ev_runs = [
             mr
             for mr in eff_evidence.new_runs
-            if mr.status == RunStatus.CANCELLED and (mr.observables or mr.data_files or mr.figures)
+            if mr.run_id
+            and mr.status == RunStatus.CANCELLED
+            and (mr.observables or mr.data_files or mr.figures)
         ]
         candidate_pools = (success_runs, cancelled_ev_runs)
 
@@ -2060,13 +2120,19 @@ def _backfill_missing_provenance(
     workspace_runs: Sequence[RunCard],
     *,
     existing_artifacts: Sequence[ArtifactRef] = (),
+    claim_kind: ClaimKind | None = None,
+    claim_status: EpistemicStatus | None = None,
 ) -> list[ArtifactRef]:
-    """Deterministically attach backing lab notes or run provenance when Stage B omitted them."""
     out = list(validated_arts)
+    effective_kind = claim_kind if claim_kind is not None else proposal.kind
+    effective_status = claim_status if claim_status is not None else proposal.status
     existing_files = {
         (resolve_workspace_file(root, a.file) or a.file)
         for a in existing_artifacts
         if a.file
+    }
+    attached_files = set(existing_files) | {
+        (resolve_workspace_file(root, a.file) or a.file) for a in out if a.file
     }
     existing_run_ids = {a.run_id for a in existing_artifacts if a.run_id}
     haystack = "\n".join(
@@ -2082,13 +2148,13 @@ def _backfill_missing_provenance(
     )
     haystack_lower = haystack.lower()
 
-    # 1. Note grounding when proposal supplied no valid artifacts.
     if not out and eff_evidence is not None:
         if len(eff_evidence.lab_notes) == 1:
             sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
             if sole_note_rel is not None and sole_note_rel not in existing_files:
                 note_role = "lab_note" if is_lab_note_path(sole_note_rel) else "note"
                 out = _merge_artifacts(out, [ArtifactRef(file=sole_note_rel, role=note_role)])
+                attached_files.add(sole_note_rel)
         elif len(eff_evidence.lab_notes) > 1 and haystack_lower:
             note_refs: list[ArtifactRef] = []
             for note in eff_evidence.lab_notes:
@@ -2096,13 +2162,15 @@ def _backfill_missing_provenance(
                 if note_rel is None or note_rel in existing_files:
                     continue
                 note_name = Path(note.path).name.lower()
-                if note_rel.lower() in haystack_lower or (note_name and note_name in haystack_lower):
+                if _mentions_file_token(haystack_lower, note_rel.lower()) or _mentions_file_token(
+                    haystack_lower, note_name
+                ):
                     note_role = "lab_note" if is_lab_note_path(note_rel) else "note"
                     note_refs.append(ArtifactRef(file=note_rel, role=note_role))
+                    attached_files.add(note_rel)
             if note_refs:
                 out = _merge_artifacts(out, note_refs)
 
-    # 2. Explicit run_id mention grounding when no run_id is attached yet.
     if not any(a.run_id for a in out) and haystack:
         pooled_runs: list[RunCard] = []
         if eff_evidence is not None:
@@ -2113,38 +2181,39 @@ def _backfill_missing_provenance(
         for run in pooled_runs:
             if not run.run_id or run.run_id in seen_rids:
                 continue
-            if run.run_id in haystack:
+            if _mentions_run_id(haystack, run.run_id):
                 seen_rids.add(run.run_id)
                 run_refs.append(ArtifactRef(run_id=run.run_id, role="run_provenance"))
                 for src in run.source_files:
                     rel_src = resolve_workspace_file(root, src)
-                    if rel_src is not None and rel_src not in existing_files:
+                    if rel_src is not None and rel_src not in attached_files:
                         run_refs.append(
                             ArtifactRef(file=rel_src, run_id=run.run_id, role="script")
                         )
+                        attached_files.add(rel_src)
                         break
         if run_refs:
             out = _merge_artifacts(out, run_refs)
 
-    # 3. Single-run fallback for numeric claims with no lab notes and no artifacts.
     if (
         not out
         and not existing_artifacts
-        and proposal.kind == ClaimKind.NUMERIC
+        and effective_kind == ClaimKind.NUMERIC
         and eff_evidence is not None
         and not eff_evidence.lab_notes
         and len(eff_evidence.new_runs) == 1
     ):
         sole_run = eff_evidence.new_runs[0]
-        fallback_refs = [ArtifactRef(run_id=sole_run.run_id, role="run_provenance")]
-        for src in sole_run.source_files:
-            rel_src = resolve_workspace_file(root, src)
-            if rel_src is not None:
-                fallback_refs.append(
-                    ArtifactRef(file=rel_src, run_id=sole_run.run_id, role="script")
-                )
-                break
-        out = _merge_artifacts(out, fallback_refs)
+        if _is_eligible_backfill_run(sole_run, effective_status):
+            fallback_refs = [ArtifactRef(run_id=sole_run.run_id, role="run_provenance")]
+            for src in sole_run.source_files:
+                rel_src = resolve_workspace_file(root, src)
+                if rel_src is not None:
+                    fallback_refs.append(
+                        ArtifactRef(file=rel_src, run_id=sole_run.run_id, role="script")
+                    )
+                    break
+            out = _merge_artifacts(out, fallback_refs)
 
     return out
 
@@ -2161,6 +2230,7 @@ def _apply_update_to_existing(
     report: CurationReport,
     expected_hashes: dict[str, str | None],
 ) -> None:
+    merged_kind = proposal.kind if "kind" in proposal.model_fields_set else existing.kind
     merged_status = (
         effective_status
         if "status" in proposal.model_fields_set
@@ -2207,8 +2277,8 @@ def _apply_update_to_existing(
                 fields["append_statement"] = append_stmt
         elif merged_statement != existing.statement:
             fields["statement"] = merged_statement
-        if proposal.kind != existing.kind:
-            fields["kind"] = proposal.kind.value
+        if merged_kind != existing.kind:
+            fields["kind"] = merged_kind.value
         if merged_status != existing.status:
             fields["status"] = merged_status.value
         if merged_priority != existing.priority:
@@ -2266,7 +2336,7 @@ def _apply_update_to_existing(
 
     updated_node = existing.model_copy(
         update={
-            "kind": proposal.kind,
+            "kind": merged_kind,
             "title": merged_title,
             "summary": merged_summary,
             "statement": merged_statement,
@@ -2498,12 +2568,39 @@ def apply_curation_delta(
                     root, safe_id, proposal.artifacts, known_run_ids, report.warnings
                 )
                 report.stripped_artifacts += stripped
+
+                effective_status = proposal.status
+                if effective_status == EpistemicStatus.ACCEPTED:
+                    effective_status = EpistemicStatus.DRAFT
+                    if proposal.kind == ClaimKind.QUESTION:
+                        report.warnings.append(
+                            f"Downgraded question '{safe_id}' from accepted to draft: questions cannot be accepted"
+                        )
+                    else:
+                        report.warnings.append(
+                            f"Downgraded claim '{safe_id}' from accepted to draft: only the researcher accepts claims"
+                        )
+
+                existing_for_new = nodes_by_id.get(safe_id)
+                resolved_new_kind = (
+                    proposal.kind
+                    if ("kind" in proposal.model_fields_set or existing_for_new is None)
+                    else existing_for_new.kind
+                )
+                resolved_new_status = (
+                    effective_status
+                    if ("status" in proposal.model_fields_set or existing_for_new is None)
+                    else existing_for_new.status
+                )
                 validated_arts = _backfill_missing_provenance(
                     root,
                     proposal,
                     validated_arts,
                     eff_evidence,
                     workspace_runs,
+                    existing_artifacts=existing_for_new.artifacts if existing_for_new is not None else (),
+                    claim_kind=resolved_new_kind,
+                    claim_status=resolved_new_status,
                 )
                 selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
                 if selected is not None:
@@ -2527,19 +2624,14 @@ def apply_curation_delta(
                             )
                         ],
                     )
-                validated_arts = _backfill_numeric_run_id(root, proposal, validated_arts, eff_evidence)
-
-                effective_status = proposal.status
-                if effective_status == EpistemicStatus.ACCEPTED:
-                    effective_status = EpistemicStatus.DRAFT
-                    if proposal.kind == ClaimKind.QUESTION:
-                        report.warnings.append(
-                            f"Downgraded question '{safe_id}' from accepted to draft: questions cannot be accepted"
-                        )
-                    else:
-                        report.warnings.append(
-                            f"Downgraded claim '{safe_id}' from accepted to draft: only the researcher accepts claims"
-                        )
+                validated_arts = _backfill_numeric_run_id(
+                    root,
+                    proposal,
+                    validated_arts,
+                    eff_evidence,
+                    claim_kind=resolved_new_kind,
+                    claim_status=resolved_new_status,
+                )
 
                 if safe_id in nodes_by_id:
                     _apply_update_to_existing(
@@ -2641,6 +2733,28 @@ def apply_curation_delta(
                     root, existing.id, proposal.artifacts, known_run_ids, report.warnings
                 )
                 report.stripped_artifacts += stripped
+                effective_status = proposal.status
+                if effective_status == EpistemicStatus.ACCEPTED:
+                    effective_status = EpistemicStatus.DRAFT
+                    if (
+                        proposal.kind if "kind" in proposal.model_fields_set else existing.kind
+                    ) == ClaimKind.QUESTION:
+                        report.warnings.append(
+                            f"Downgraded update to question '{existing.id}' from accepted to draft: questions cannot be accepted"
+                        )
+                    else:
+                        report.warnings.append(
+                            f"Downgraded update to claim '{existing.id}' from accepted to draft: only the researcher accepts claims"
+                        )
+
+                resolved_upd_kind = (
+                    proposal.kind if "kind" in proposal.model_fields_set else existing.kind
+                )
+                resolved_upd_status = (
+                    effective_status
+                    if "status" in proposal.model_fields_set
+                    else existing.status
+                )
                 is_substantive_content_edit = bool(
                     proposal.append_statement.strip()
                     or (
@@ -2654,7 +2768,7 @@ def apply_curation_delta(
                 )
                 is_retirement_edit = (
                     proposal.priority == ClaimPriority.ARCHIVED
-                    or proposal.status
+                    or resolved_upd_status
                     in {
                         EpistemicStatus.SUPERSEDED,
                         EpistemicStatus.REFUTED,
@@ -2669,6 +2783,8 @@ def apply_curation_delta(
                         eff_evidence,
                         workspace_runs,
                         existing_artifacts=existing.artifacts,
+                        claim_kind=resolved_upd_kind,
+                        claim_status=resolved_upd_status,
                     )
                 selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
                 if selected is not None:
@@ -2692,19 +2808,14 @@ def apply_curation_delta(
                             )
                         ],
                     )
-                validated_arts = _backfill_numeric_run_id(root, proposal, validated_arts, eff_evidence)
-
-                effective_status = proposal.status
-                if effective_status == EpistemicStatus.ACCEPTED:
-                    effective_status = EpistemicStatus.DRAFT
-                    if proposal.kind == ClaimKind.QUESTION:
-                        report.warnings.append(
-                            f"Downgraded update to question '{existing.id}' from accepted to draft: questions cannot be accepted"
-                        )
-                    else:
-                        report.warnings.append(
-                            f"Downgraded update to claim '{existing.id}' from accepted to draft: only the researcher accepts claims"
-                        )
+                validated_arts = _backfill_numeric_run_id(
+                    root,
+                    proposal,
+                    validated_arts,
+                    eff_evidence,
+                    claim_kind=resolved_upd_kind,
+                    claim_status=resolved_upd_status,
+                )
 
                 _apply_update_to_existing(
                     kg,

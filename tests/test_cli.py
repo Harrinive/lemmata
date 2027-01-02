@@ -662,45 +662,72 @@ def test_backtrack_cli_accepts_reconsider_alias_and_flexible_regime(tmp_path: Pa
     init_res = runner.invoke(app, ["init", str(ws)])
     assert init_res.exit_code == 0, init_res.output
 
-    plain = runner.invoke(
-        app,
-        [
-            "backtrack",
-            "--title",
-            "Strained lattice search fails",
-            "--reason",
-            "Tangential stretch biases energies.",
-            "--regime",
-            "unrelaxed lattice strain",
-            "--reconsider-when",
+    cases = [
+        (
+            "Explicit integrator diverges",
+            "Step size exceeds stability bound.",
+            "unrelaxed coarse grid",
             "When cutoff > 100",
-            "-w",
-            str(ws),
-            "--no-curate",
-            "--json",
-        ],
-    )
-    assert plain.exit_code == 0, plain.output
-    kv = runner.invoke(
-        app,
-        [
+            {"description": "unrelaxed coarse grid"},
+        ),
+        (
+            "Coarse frequency sweep misses resonance",
+            "Grid spacing exceeds linewidth.",
+            'N=64, dt=0.05; adaptive=true, method="rk4", huge=1e999',
+            "",
+            {"N": 64, "dt": 0.05, "adaptive": True, "method": "rk4", "huge": "1e999"},
+        ),
+        (
+            "Low cutoff under-resolves tail",
+            "Truncation error exceeds tolerance.",
+            "cutoff <= 100",
+            "",
+            {"description": "cutoff <= 100"},
+        ),
+        (
+            "Equality and prose with equals stay descriptions",
+            "Non-assignment expressions must not split into bogus keys.",
+            "coarse grid with N=64",
+            "",
+            {"description": "coarse grid with N=64"},
+        ),
+        (
+            "Double equals stays description",
+            "Comparison operator must not split.",
+            "a == 1",
+            "",
+            {"description": "a == 1"},
+        ),
+        (
+            "JSON array falls back to description",
+            "Non-object JSON wraps as description.",
+            "[1, 2]",
+            "",
+            {"description": "[1, 2]"},
+        ),
+    ]
+
+    for title, reason, regime_arg, reconsider_arg, _ in cases:
+        args = [
             "backtrack",
             "--title",
-            "Coarse shell sweep misses optimum",
+            title,
             "--reason",
-            "Incomplete vertex relaxation.",
+            reason,
             "--regime",
-            "N=1610, rho=14",
+            regime_arg,
             "-w",
             str(ws),
             "--no-curate",
             "--json",
-        ],
-    )
-    assert kv.exit_code == 0, kv.output
+        ]
+        if reconsider_arg:
+            args.extend(["--reconsider-when", reconsider_arg])
+        res = runner.invoke(app, args)
+        assert res.exit_code == 0, res.output
 
     entries = load_backtracks(ws / "lemmata" / "BACKTRACKS.md")
-    assert len(entries) == 2
+    assert len(entries) == len(cases)
     assert entries[0].reconsider_when == "When cutoff > 100"
-    assert entries[0].regime == {"description": "unrelaxed lattice strain"}
-    assert entries[1].regime == {"N": 1610, "rho": 14}
+    for entry, (_, _, _, _, expected_regime) in zip(entries, cases, strict=True):
+        assert entry.regime == expected_regime

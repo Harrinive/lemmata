@@ -3,8 +3,10 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import json
+import math
 import os
 import platform
+import re
 import shlex
 import shutil
 import subprocess
@@ -1781,6 +1783,66 @@ def note_cmd(
         typer.echo(f"Wrote Lab Note: {rel}" + (" (curation scheduled)" if scheduled else ""))
 
 
+_REGIME_KV_KEY_RE = re.compile(r"[^\W\d][\w./:-]*")
+_REGIME_INT_RE = re.compile(r"[+-]?\d+")
+_REGIME_FLOAT_RE = re.compile(
+    r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]?\d+"
+)
+
+
+def _parse_backtrack_regime(raw: str | None) -> dict[str, Any]:
+    if raw is None or not raw.strip():
+        return {}
+    raw_text = raw.strip()
+    try:
+        parsed_json = json.loads(raw_text)
+    except json.JSONDecodeError:
+        pass
+    else:
+        if isinstance(parsed_json, dict):
+            return parsed_json
+        return {"description": raw_text}
+
+    parts = [p.strip() for p in re.split(r"[,;]", raw_text) if p.strip()]
+    if parts:
+        parsed_kv: dict[str, Any] = {}
+        kv_ok = True
+        for part in parts:
+            if "=" not in part:
+                kv_ok = False
+                break
+            k_raw, v_raw = part.split("=", 1)
+            k = k_raw.strip()
+            v = v_raw.strip()
+            if (
+                not _REGIME_KV_KEY_RE.fullmatch(k)
+                or not v
+                or v_raw.startswith("=")
+                or v.startswith("=")
+            ):
+                kv_ok = False
+                break
+            if len(v) >= 2 and v[0] == v[-1] and v[0] in {'"', "'"}:
+                parsed_kv[k] = v[1:-1]
+                continue
+            v_lower = v.lower()
+            if v_lower == "true":
+                parsed_kv[k] = True
+            elif v_lower == "false":
+                parsed_kv[k] = False
+            elif _REGIME_INT_RE.fullmatch(v):
+                parsed_kv[k] = int(v)
+            elif _REGIME_FLOAT_RE.fullmatch(v):
+                fval = float(v)
+                parsed_kv[k] = fval if math.isfinite(fval) else v
+            else:
+                parsed_kv[k] = v
+        if kv_ok and parsed_kv:
+            return parsed_kv
+
+    return {"description": raw_text}
+
+
 @app.command("backtrack")
 def backtrack_cmd(
     title: Annotated[str, typer.Option("--title", help="Short summary of the ruled-out approach.")],
@@ -1829,8 +1891,6 @@ def backtrack_cmd(
     ] = False,
 ) -> None:
     """Append a structured negative result entry to `lemmata/BACKTRACKS.md`."""
-    import re
-
     from lemmata_core import (
         BACKTRACKS_REL,
         LOCAL_STATE_DIR,
@@ -1848,40 +1908,7 @@ def backtrack_cmd(
     if not clean_reason:
         raise typer.BadParameter("--reason must not be empty.", param_hint="--reason")
 
-    parsed_regime: dict[str, Any] = {}
-    if regime is not None and regime.strip():
-        raw_text = regime.strip()
-        parsed_json: Any = None
-        json_ok = False
-        try:
-            parsed_json = json.loads(raw_text)
-            json_ok = True
-        except json.JSONDecodeError:
-            pass
-        if json_ok and isinstance(parsed_json, dict):
-            parsed_regime = parsed_json
-        elif json_ok:
-            parsed_regime = {"description": raw_text}
-        else:
-            parts = [p.strip() for p in re.split(r"[,;]", raw_text) if p.strip()]
-            if parts and all("=" in p and p.split("=", 1)[0].strip() for p in parts):
-                for part in parts:
-                    k_raw, v_raw = part.split("=", 1)
-                    k = k_raw.strip()
-                    v = v_raw.strip()
-                    v_lower = v.lower()
-                    if v_lower == "true":
-                        parsed_regime[k] = True
-                    elif v_lower == "false":
-                        parsed_regime[k] = False
-                    elif re.fullmatch(r"[+-]?\d+", v):
-                        parsed_regime[k] = int(v)
-                    elif re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]?\d+", v):
-                        parsed_regime[k] = float(v)
-                    else:
-                        parsed_regime[k] = v
-            else:
-                parsed_regime = {"description": raw_text}
+    parsed_regime = _parse_backtrack_regime(regime)
 
     ws = workspace.expanduser().resolve()
     if not ws.is_dir():

@@ -1770,12 +1770,6 @@ def _find_causal_cycle_nodes(
     node_ids: set[str],
     edges: list[KnowledgeEdge],
 ) -> list[str]:
-    """Return sorted IDs in any cycle under unified causal flow.
-
-    Causal flow directs prerequisite and supersession edges (`depends_on`, `derived_from`,
-    `assumes`, `supersedes`) from prerequisite/old to dependent/new (`target -> source`),
-    unified with evidence edges (`supports`, `refutes`) directed `source -> target`.
-    """
     adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
     self_loops: set[str] = set()
     for edge in edges:
@@ -2954,7 +2948,7 @@ def analyze_knowledge_graph(
         issues.append(f"Dependency cycle detected among: {', '.join(cycle_nodes)}.")
     if causal_cycle_ids and (set(causal_cycle_ids) - set(cycle_nodes)):
         issues.append(
-            "Mixed causal cycle detected across dependency/support/refutation flow among: "
+            "Mixed causal cycle detected across dependency/support/refutation/supersession flow among: "
             f"{', '.join(causal_cycle_ids)}."
         )
     if section_cycle_labels:

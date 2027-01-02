@@ -1429,48 +1429,74 @@ def test_update_claims_preserves_refuted_status_when_omitted(tmp_path: Path) -> 
         CurationDelta(
             new_claims=[
                 {
-                    "id": "SEARCH-01",
-                    "kind": "numeric",
-                    "title": "Unrelaxed lattice search finds candidate",
-                    "statement": "Unrelaxed lattice search fails at high strain.",
+                    "id": "METHOD-01",
+                    "kind": "analytic",
+                    "title": "Explicit integrator diverges at coarse step",
+                    "statement": "Explicit time stepping fails above the stability bound.",
                     "status": "refuted",
                 }
             ]
         ),
         engine=eng,
     )
-    assert eng.get_node("SEARCH-01") is not None
-    assert eng.get_node("SEARCH-01").status == EpistemicStatus.REFUTED  # type: ignore[union-attr]
+    m1_init = eng.get_node("METHOD-01")
+    assert m1_init is not None
+    assert m1_init.status == EpistemicStatus.REFUTED
+    assert m1_init.kind == ClaimKind.ANALYTIC
 
     apply_curation_delta(
         tmp_path,
         CurationDelta(
             new_claims=[
                 {
-                    "id": "SEARCH-02",
+                    "id": "METHOD-02",
                     "kind": "numeric",
-                    "title": "Pre-relaxed search improves cluster energies",
-                    "statement": "Pre-relaxation removes tangential strain bias.",
+                    "title": "Implicit integrator remains stable at coarse step",
+                    "statement": "Implicit time stepping removes the step-size instability.",
                 }
             ],
             update_claims=[
                 {
-                    "id": "SEARCH-01",
+                    "id": "METHOD-01",
                     "priority": "archived",
-                    "priority_rationale": "Superseded by pre-relaxed search.",
-                    "append_statement": "Superseded by pre-relaxed search.",
+                    "priority_rationale": "Superseded by implicit integrator.",
+                    "append_statement": "Superseded by implicit integrator.",
                 }
             ],
             new_edges=[
-                {"source": "SEARCH-02", "target": "SEARCH-01", "kind": "supersedes"},
+                {"source": "METHOD-02", "target": "METHOD-01", "kind": "supersedes"},
             ],
         ),
         engine=eng,
     )
-    s1 = eng.get_node("SEARCH-01")
-    assert s1 is not None
-    assert s1.status == EpistemicStatus.REFUTED
-    assert s1.priority == ClaimPriority.ARCHIVED
+    m1 = eng.get_node("METHOD-01")
+    assert m1 is not None
+    assert m1.status == EpistemicStatus.REFUTED
+    assert m1.kind == ClaimKind.ANALYTIC
+    assert m1.priority == ClaimPriority.ARCHIVED
+
+    apply_curation_delta(
+        tmp_path,
+        CurationDelta.model_validate(
+            {
+                "update_claims": [
+                    {
+                        "id": "METHOD-01",
+                        "kind": None,
+                        "status": None,
+                        "priority": "",
+                        "append_statement": "Confirmed archived after follow-up check.",
+                    }
+                ]
+            }
+        ),
+        engine=eng,
+    )
+    m1_after = eng.get_node("METHOD-01")
+    assert m1_after is not None
+    assert m1_after.status == EpistemicStatus.REFUTED
+    assert m1_after.kind == ClaimKind.ANALYTIC
+    assert m1_after.priority == ClaimPriority.ARCHIVED
 
 
 @pytest.mark.unit
@@ -1481,7 +1507,6 @@ def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path
     from lemmata_kg.curator import EvidenceBundle
     from lemmata_kg.notes import discover_lab_notes
 
-    # (a) Single new_runs entry, zero lab_notes, empty artifacts -> grounded via run_id + script
     ws_run = tmp_path / "ws_run"
     init_physics_project(ws_run)
     script = ws_run / "scripts" / "sweep.py"
@@ -1519,14 +1544,53 @@ def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path
     audit_run = analyze_knowledge_graph(ws_run, include_corpus_coverage=False)
     assert audit_run.ungrounded_claim_ids == []
 
-    # (b) Two lab notes, empty artifacts, statement mentions 02_b.md -> grounded to 02_b.md
+    ws_failed = tmp_path / "ws_failed"
+    init_physics_project(ws_failed)
+    failed_script = ws_failed / "scripts" / "broken.py"
+    failed_script.parent.mkdir(parents=True, exist_ok=True)
+    failed_script.write_text("raise RuntimeError('boom')\n", encoding="utf-8")
+    ev_failed = EvidenceBundle(
+        new_runs=[
+            RunCard(
+                run_id="run-failed01",
+                name="broken",
+                status=RunStatus.FAILED,
+                source_files=["scripts/broken.py"],
+            )
+        ],
+        lab_notes=[],
+    )
+    eng_failed = KnowledgeGraphEngine(ws_failed)
+    apply_curation_delta(
+        ws_failed,
+        CurationDelta(
+            new_claims=[
+                {
+                    "id": "NUM-FAIL",
+                    "kind": "numeric",
+                    "title": "Unconfirmed draft estimate",
+                    "statement": "Preliminary estimate is 0.42.",
+                    "artifacts": [],
+                }
+            ]
+        ),
+        engine=eng_failed,
+        evidence=ev_failed,
+    )
+    num_fail = eng_failed.get_node("NUM-FAIL")
+    assert num_fail is not None
+    assert num_fail.artifacts == []
+
     ws_notes = tmp_path / "ws_notes"
     init_physics_project(ws_notes)
-    write_lab_note(ws_notes, slug="01_a", title="Note A", body="Preliminary setup details.")
-    write_lab_note(ws_notes, slug="02_b", title="Note B", body="Main convergence result.")
+    (ws_notes / "lemmata" / "notes" / "note.md").write_text(
+        "# Note A\n\nPreliminary setup details.\n", encoding="utf-8"
+    )
+    (ws_notes / "lemmata" / "notes" / "summary_note.md").write_text(
+        "# Note B\n\nMain convergence result.\n", encoding="utf-8"
+    )
     notes = discover_lab_notes(ws_notes)
     assert len(notes) == 2
-    target_name = Path(next(n.path for n in notes if "02_b" in n.path)).name
     ev_notes = EvidenceBundle(lab_notes=notes, new_runs=[])
     eng_notes = KnowledgeGraphEngine(ws_notes)
     apply_curation_delta(
@@ -1536,8 +1600,8 @@ def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path
                 {
                     "id": "CONV-01",
                     "kind": "numeric",
-                    "title": "Convergence holds in second study note",
-                    "statement": f"See {target_name} for the converged value.",
+                    "title": "Convergence holds in summary note",
+                    "statement": "See summary_note.md for the converged value.",
                     "artifacts": [],
                 }
             ]
@@ -1547,6 +1611,50 @@ def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path
     )
     conv1 = eng_notes.get_node("CONV-01")
     assert conv1 is not None
-    assert any(a.file and "02_b" in a.file for a in conv1.artifacts)
+    attached_note_files = [a.file for a in conv1.artifacts if a.file]
+    assert attached_note_files == ["lemmata/notes/summary_note.md"]
     audit_notes = analyze_knowledge_graph(ws_notes, include_corpus_coverage=False)
     assert audit_notes.ungrounded_claim_ids == []
+
+    ws_mentions = tmp_path / "ws_mentions"
+    init_physics_project(ws_mentions)
+    for rel in ("scripts/old.py", "scripts/new.py"):
+        p = ws_mentions / rel
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text("print('ok')\n", encoding="utf-8")
+    runs_pair = [
+        RunCard(
+            run_id="run-1",
+            name="old",
+            status=RunStatus.SUCCESS,
+            source_files=["scripts/old.py"],
+        ),
+        RunCard(
+            run_id="run-10",
+            name="new",
+            status=RunStatus.SUCCESS,
+            source_files=["scripts/new.py"],
+        ),
+    ]
+    ev_mentions = EvidenceBundle(new_runs=runs_pair, lab_notes=[])
+    eng_mentions = KnowledgeGraphEngine(ws_mentions)
+    apply_curation_delta(
+        ws_mentions,
+        CurationDelta(
+            new_claims=[
+                {
+                    "id": "MENT-01",
+                    "kind": "numeric",
+                    "title": "Converged value from run-10",
+                    "statement": "Converged gap from run-10. Verified against baseline.",
+                    "artifacts": [{"file": "scripts/new.py", "role": "script"}],
+                }
+            ]
+        ),
+        engine=eng_mentions,
+        evidence=ev_mentions,
+    )
+    ment1 = eng_mentions.get_node("MENT-01")
+    assert ment1 is not None
+    assert {a.run_id for a in ment1.artifacts if a.run_id} == {"run-10"}
+    assert [a.file for a in ment1.artifacts if a.file] == ["scripts/new.py"]
