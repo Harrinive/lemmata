@@ -1430,6 +1430,7 @@ def run_tracked(
     auto_register: bool | None = None,
     trigger_curate: bool = True,
     cancel_grace_seconds: float = 3.0,
+    max_wall_seconds: float | None = None,
 ) -> int:
     """Execute `cmd` while tracking live progress and auto-completing the `RunCard` on exit.
 
@@ -1672,6 +1673,13 @@ def run_tracked(
                 t_hb.start()
 
                 while True:
+                    if (
+                        max_wall_seconds is not None
+                        and max_wall_seconds > 0
+                        and interrupted is None
+                        and (time.monotonic() - started_mono) >= max_wall_seconds
+                    ):
+                        _forward_signal(signal.SIGTERM, None)
                     wait_slice = 0.2
                     if interrupted is not None and not escalated:
                         base_t = interrupted_at if interrupted_at is not None else time.monotonic()
@@ -1815,6 +1823,13 @@ def run_tracked(
                         current["status"] = "failed"
                         current["overall_health"] = "fail"
                     _persist_runcard(ws, current)
+                    if was_cancelled and not current.get("observables"):
+                        print(
+                            f"lemmata track: run {safe_id} ended cancelled without observables; "
+                            "emit periodic METRICS_JSON lines or save checkpoints before timeout.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                     if trigger_curate and (
                         rc == 0
                         or (
@@ -1890,6 +1905,12 @@ def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
         action="store_true",
         help="Skip triggering background milestone curation when this run finishes",
     )
+    parser.add_argument(
+        "--max-wall-seconds",
+        type=float,
+        default=None,
+        help="Optional wall-clock timeout in seconds; terminates the process group cleanly on expiry",
+    )
     if include_command:
         parser.add_argument(
             "command",
@@ -1928,6 +1949,7 @@ def main(argv: list[str] | None = None) -> int:
             observables=obs or None,
             scientific_intent=args.scientific_intent or "",
             trigger_curate=not bool(args.no_curate),
+            max_wall_seconds=args.max_wall_seconds,
         )
         return 128 - rc if rc < 0 else rc
     except ValueError as exc:

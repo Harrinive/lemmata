@@ -327,7 +327,11 @@ def run_agy(
         }
     )
     rc = proc.returncode if proc is not None else None
-    if not timed_out and rc == 3 and "DEADLINE_EXCEEDED" in stderr_text:
+    if not timed_out and (
+        "DEADLINE_EXCEEDED" in stderr_text
+        or '"reason":"print_timeout"' in stderr_text
+        or "print timeout after" in stderr_text
+    ):
         timed_out = True
     exit_code = 124 if (timed_out and rc != 3) else (rc if rc is not None else 1)
     return AgyRunResult(

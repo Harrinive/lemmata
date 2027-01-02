@@ -426,13 +426,9 @@ def install_antigravity_plugin(
                 ],
                 "PreInvocation": [
                     {
-                        "hooks": [
-                            {
-                                "type": "command",
-                                "command": "python3 ./agy_hooks.py pre-invocation",
-                                "timeout": 10,
-                            }
-                        ],
+                        "type": "command",
+                        "command": "python3 ./agy_hooks.py pre-invocation",
+                        "timeout": 10,
                     }
                 ],
             }

@@ -691,3 +691,32 @@ def test_openphysics_adapter_honors_check_timeout_above_600s(
     task_clamped = adapter.load_tasks(dataset_dir, ["long-check"])[0]
     adapter.grade(task_clamped, sandbox, dataset_dir)
     assert seen_timeouts == [1800.0, 600.0, 3600.0]
+
+
+@pytest.mark.unit
+def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import benchmarks.common.agy_runner as agy_runner_mod
+
+    script = tmp_path / "fake_agy.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdin.read()\n"
+        "sys.stdout.write('{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"partial\"}}\\n')\n"
+        "sys.stdout.flush()\n"
+        "sys.stderr.write('AGY_ERROR: {\"status\":\"DEADLINE_EXCEEDED\",\"reason\":\"print_timeout\"}\\n')\n"
+        "sys.stderr.flush()\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8",
+    )
+    orig_popen = subprocess.Popen
+
+    def _fake_popen(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        return orig_popen([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(agy_runner_mod.subprocess, "Popen", _fake_popen)
+    res = agy_runner_mod.run_agy("hello", cwd=tmp_path, timeout_s=10.0)
+    assert res.timed_out is True
+    assert res.exit_code == 124

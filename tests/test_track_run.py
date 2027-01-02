@@ -988,3 +988,31 @@ def test_track_run_extract_source_files_python_dash_m(tmp_path: Path) -> None:
     assert track_run_mod._extract_source_files(["pytest", "-m", "unit"], tmp_path) == []
 
 
+@pytest.mark.unit
+def test_track_run_max_wall_seconds_cancels_and_warns_without_observables(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import signal
+
+    script = tmp_path / "slow_no_obs.py"
+    script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    rc = track_run_mod.run_tracked(
+        "run-wallcap",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Wallcap Test",
+        trigger_curate=False,
+        cancel_grace_seconds=0.3,
+        max_wall_seconds=0.4,
+    )
+    assert rc == -signal.SIGTERM
+    card = LemmataRunStore(tmp_path).get_run("run-wallcap")
+    assert card is not None
+    assert card.status == RunStatus.CANCELLED
+    assert not card.observables
+    stderr = capsys.readouterr().err
+    assert "cancelled without observables" in stderr
+    assert "run-wallcap" in stderr
+
+
