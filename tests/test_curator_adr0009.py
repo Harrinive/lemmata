@@ -1658,3 +1658,324 @@ def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path
     assert ment1 is not None
     assert {a.run_id for a in ment1.artifacts if a.run_id} == {"run-10"}
     assert [a.file for a in ment1.artifacts if a.file] == ["scripts/new.py"]
+
+
+@pytest.mark.unit
+def test_pr13_curator_stage_b_inputs_include_edges_conventions_warnings_and_presentation_craft(
+    tmp_path: Path,
+) -> None:
+    from lemmata_cli.scaffolder import init_physics_project
+    from lemmata_core import ArtifactRef, ConventionLock, KnowledgeEdge, save_conventions
+    from lemmata_kg.curator import (
+        _CURATOR_SYSTEM_PROMPT,
+        load_presentation_craft,
+        parse_curation_delta_with_warnings,
+        run_stage_a,
+    )
+    from lemmata_kg.figure_presenter import _build_presenter_prompt
+    from lemmata_kg.organizer import CorpusInventory
+    from lemmata_kg.synthesizer import _build_stage3_editor_prompt
+
+    ws = tmp_path / "ws_pr13"
+    init_physics_project(ws)
+    save_conventions(
+        ConventionLock(
+            energy_unit="GHz",
+            labels={"gap_min": r"$\Delta_{\mathrm{min}}$ (GHz)"},
+        ),
+        ws / "lemmata" / "conventions.yaml",
+    )
+    (ws / "scripts").mkdir(parents=True, exist_ok=True)
+    (ws / "scripts" / "model.py").write_text("x = 1\n", encoding="utf-8")
+    fig_rel = "figs/valley.png"
+    (ws / "figs").mkdir(parents=True, exist_ok=True)
+    (ws / fig_rel).write_bytes(b"\x89PNG\r\n\x1a\n")
+
+    eng = KnowledgeGraphEngine(ws)
+    eng.upsert_node(
+        ClaimNode(
+            id="A-01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Two-mode cavity Hamiltonian fixes symmetry sector",
+            summary="Parity symmetry of the two-mode cavity decouples the Hilbert space.",
+            statement="We define the two-mode cavity Hamiltonian $H_{\\mathrm{cav}}$.",
+            artifacts=[ArtifactRef(file="scripts/model.py", role="script")],
+        ),
+        actor="curator",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="B-01",
+            kind=ClaimKind.NUMERIC,
+            title="Cavity fixed point pins spectral gap to 0.4215 GHz",
+            summary="The converged sweep pins the spectral gap to 0.4215 GHz.",
+            statement="The converged sweep pins the gap to 0.4215 GHz.",
+            artifacts=[
+                ArtifactRef(file="scripts/model.py", role="script"),
+                ArtifactRef(
+                    file=fig_rel,
+                    role="figure",
+                    label="The converged sweep pins the spectral gap to 0.4215 GHz.",
+                ),
+            ],
+        ),
+        actor="curator",
+    )
+    eng.add_edge(
+        KnowledgeEdge(source="B-01", target="A-01", kind=EdgeKind.DEPENDS_ON, note="Uses parity sector"),
+        actor="curator",
+    )
+
+    write_lab_note(
+        ws,
+        slug="stage2",
+        title="Stage 2 Verification",
+        body="Exact diagonalization confirms convergence at cutoff N = 80 with gap 0.4215 GHz.",
+    )
+    stage_a = run_stage_a(ws, engine=eng)
+    assert stage_a.should_run_stage_b is True
+
+    by_id = {item["id"]: item for item in stage_a.evidence.existing_claims_digest}
+    assert by_id["B-01"]["edges"] == [
+        {"kind": "depends_on", "target": "A-01", "note": "Uses parity sector"}
+    ]
+    assert stage_a.evidence.conventions["conventions"]["energy_unit"] == "GHz"
+    assert stage_a.evidence.conventions["labels"]["gap_min"] == r"$\Delta_{\mathrm{min}}$ (GHz)"
+    assert any("duplicates summary" in w for w in stage_a.evidence.graph_warnings)
+
+    craft = load_presentation_craft()
+    assert "Three-Medium Synergy" in craft
+    assert craft in _CURATOR_SYSTEM_PROMPT
+    assert craft in _build_stage3_editor_prompt(CorpusInventory(workspace_root=str(ws), families=[]), [])
+
+    presenter_prompt = _build_presenter_prompt(
+        ws,
+        figures=[fig_rel],
+        scripts=[],
+        findings=[],
+        study_id=None,
+        claim_id=None,
+    )
+    assert "attached_claims" in presenter_prompt
+    assert "The converged sweep pins the spectral gap to 0.4215 GHz." in presenter_prompt
+
+    hoisted_delta, _ = parse_curation_delta_with_warnings(
+        {
+            "new_claims": [
+                {
+                    "id": "C-HOIST",
+                    "title": "Hoisted edge test",
+                    "statement": "Verifies inline edge hoisting.",
+                    "edges": [
+                        {"target": "A-01", "kind": "depends_on", "note": "Uses base model"},
+                        {"from": "OTHER-01", "to": "C-HOIST", "kind": "supports"},
+                        {"from": "OLD-01", "to": "C-HOIST", "kind": "refuted_by"},
+                        {"source": "", "target": "A-01", "kind": "assumes"},
+                    ],
+                }
+            ],
+            "update_claims": [
+                {
+                    "id": "B-01",
+                    "edges": [{"target": "C-HOIST", "kind": "supersedes"}],
+                }
+            ],
+            "new_edges": [],
+        }
+    )
+    edge_triples = [(e.source, e.target, e.kind) for e in hoisted_delta.new_edges]
+    assert edge_triples == [
+        ("C-HOIST", "A-01", EdgeKind.DEPENDS_ON),
+        ("OTHER-01", "C-HOIST", EdgeKind.SUPPORTS),
+        ("C-HOIST", "OLD-01", EdgeKind.REFUTES),
+        ("C-HOIST", "A-01", EdgeKind.ASSUMES),
+        ("B-01", "C-HOIST", EdgeKind.SUPERSEDES),
+    ]
+
+    salvaged_delta, salvage_warns = parse_curation_delta_with_warnings(
+        {
+            "new_claims": [
+                {
+                    "id": "C-SALVAGE",
+                    "title": "Salvage inline edge warning",
+                    "statement": "Keeps valid claim while warning on string inline edge.",
+                    "edges": ["depends_on -> A-01"],
+                }
+            ],
+            "new_edges": [],
+        }
+    )
+    assert len(salvaged_delta.new_claims) == 1
+    assert any("new_edges[0]" in w for w in salvage_warns)
+
+    eng.upsert_node(
+        ClaimNode(
+            id="RET-01",
+            kind=ClaimKind.NUMERIC,
+            title="Superseded obsolete claim",
+            summary="Obsolete summary that should not leak into active presenter prompt.",
+            statement="Obsolete.",
+            status=EpistemicStatus.SUPERSEDED,
+            priority=ClaimPriority.ARCHIVED,
+            artifacts=[ArtifactRef(file=fig_rel, role="figure")],
+        ),
+        actor="curator",
+    )
+    presenter_prompt_after = _build_presenter_prompt(
+        ws,
+        figures=[fig_rel],
+        scripts=[],
+        findings=[],
+        study_id=None,
+        claim_id=None,
+    )
+    assert "Obsolete summary that should not leak" not in presenter_prompt_after
+
+    import subprocess as _sp
+
+    from lemmata_kg.curator import _AGY_READONLY_GUARD_SCRIPT, _build_agy_readonly_hooks_json
+
+    guard_file = tmp_path / "dir with space" / "readonly_guard.py"
+    guard_file.parent.mkdir(parents=True, exist_ok=True)
+    guard_file.write_text(_AGY_READONLY_GUARD_SCRIPT, encoding="utf-8")
+    hooks_cfg = json.loads(_build_agy_readonly_hooks_json(guard_file))
+    hook_cmd = hooks_cfg["lemmata-curator-readonly"]["PreToolUse"][0]["hooks"][0]["command"]
+    allow_res = _sp.run(
+        hook_cmd,
+        input=json.dumps({"toolCall": {"name": "finish", "args": {}}}),
+        shell=True,
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    assert json.loads(allow_res.stdout)["decision"] == "allow"
+    for bad_payload in (
+        json.dumps({"toolCall": {"name": "run_command", "args": {"CommandLine": "rm -rf /"}}}),
+        json.dumps({"toolCall": {"name": "Finish"}}),
+        "not json",
+        "",
+        "[]",
+    ):
+        deny_res = _sp.run(
+            hook_cmd,
+            input=bad_payload,
+            shell=True,
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        assert json.loads(deny_res.stdout)["decision"] == "deny"
+
+
+@pytest.mark.unit
+def test_pr13_backtracks_recovers_entries_after_unclosed_html_comment_and_heals_append(
+    tmp_path: Path,
+) -> None:
+    from lemmata_core.backtracks import BacktrackEntry, append_backtrack, load_backtracks
+
+    bt_closed = tmp_path / "closed.md"
+    bt_closed.write_text(
+        "# Negative Results\n\n"
+        "<!--\n## [BT-001] Under-Resolved Grid at Strong Coupling\n"
+        "- **Ruled out:** Toy stub.\n-->\n",
+        encoding="utf-8",
+    )
+    assert load_backtracks(bt_closed) == []
+
+    bt_unclosed = tmp_path / "unclosed.md"
+    bt_unclosed.write_text(
+        "# Negative Results & Ruled-Out Regimes (`BACKTRACKS.md`)\n\n"
+        "<!--\n"
+        "Example entry structure:\n\n"
+        "## [BT-001] Under-Resolved Grid at Strong Coupling\n\n"
+        "- **Ruled out:** Discretization size `N_grid < 64`.\n\n"
+        "## [BT-001] Unregularized Gradient Ascent at High Noise\n\n"
+        "- **Ruled out:** Unregularized L-BFGS collapses to trivial local optima for noise >= 0.25.\n"
+        "- **Reconsider when:** Using a normalized barrier objective.\n\n"
+        "```yaml backtrack\n"
+        "id: BT-001\n"
+        "title: Unregularized Gradient Ascent at High Noise\n"
+        "regime:\n"
+        "  noise:\n"
+        "    min: 0.25\n"
+        "reason_ruled_out: Trivial boundary states act as absorbing traps.\n"
+        "reconsider_when: Use normalized barrier objective.\n"
+        "```\n",
+        encoding="utf-8",
+    )
+    recovered = load_backtracks(bt_unclosed)
+    assert len(recovered) == 1
+    assert recovered[0].id == "BT-001"
+    assert recovered[0].title == "Unregularized Gradient Ascent at High Noise"
+    assert recovered[0].regime == {"noise": {"min": 0.25}}
+
+    append_backtrack(
+        bt_unclosed,
+        BacktrackEntry(
+            id="BT-002",
+            title="Unpreconditioned Krylov solver stalls near criticality",
+            reason_ruled_out="Condition number diverges without Jacobi preconditioning.",
+            reconsider_when="With multigrid preconditioner.",
+        ),
+    )
+    both = load_backtracks(bt_unclosed)
+    assert [e.id for e in both] == ["BT-001", "BT-002"]
+
+    bt_yaml_arrow = tmp_path / "yaml_arrow.md"
+    bt_yaml_arrow.write_text(
+        "# Negative Results\n\n"
+        "<!--\n## [BT-001] Under-Resolved Grid at Strong Coupling\n\n"
+        "## [BT-001] Strong-drive RWA breakdown\n\n"
+        "```yaml backtrack\n"
+        "id: BT-001\n"
+        "title: Strong-drive RWA breakdown\n"
+        'reason_ruled_out: "Drive A=1 --> A=5 breaks RWA."\n'
+        "```\n",
+        encoding="utf-8",
+    )
+    arrow_entries = load_backtracks(bt_yaml_arrow)
+    assert [e.id for e in arrow_entries] == ["BT-001"]
+
+    bt_inline = tmp_path / "inline.md"
+    append_backtrack(
+        bt_inline,
+        BacktrackEntry(
+            id="BT-001",
+            title="Markdown lint check",
+            regime={"coupling": 1.5},
+            reason_ruled_out="An unclosed `<!--` hides scaffold stubs.",
+        ),
+    )
+    append_backtrack(
+        bt_inline,
+        BacktrackEntry(
+            id="BT-002",
+            title="Follow-up check",
+            regime={"coupling": 2.0},
+            reason_ruled_out="Diverges above coupling 2.0.",
+        ),
+    )
+    inline_entries = load_backtracks(bt_inline)
+    assert [(e.id, e.regime) for e in inline_entries] == [
+        ("BT-001", {"coupling": 1.5}),
+        ("BT-002", {"coupling": 2.0}),
+    ]
+
+    bt_heal = tmp_path / "heal.md"
+    bt_heal.write_text(
+        "# Negative Results\n\n<!--\nExample stub without closing marker\n",
+        encoding="utf-8",
+    )
+    append_backtrack(
+        bt_heal,
+        BacktrackEntry(
+            id="BT-002",
+            title="Coarse time-step integration diverges at strong drive",
+            reason_ruled_out="Explicit RK4 loses unitarity above drive amplitude 2.0.",
+            reconsider_when="Use adaptive implicit integrator.",
+        ),
+    )
+    raw_healed = bt_heal.read_text(encoding="utf-8")
+    assert "-->" in raw_healed
+    loaded_healed = load_backtracks(bt_heal)
+    assert [e.id for e in loaded_healed] == ["BT-002"]

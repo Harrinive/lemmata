@@ -2769,3 +2769,96 @@ def test_corpus_files_dir_tracks_by_default_and_honors_excluded_family_prefixes(
     assert "files" not in audit_excluded.uncovered_families
     assert any(f.startswith("scripts/") for f in audit_excluded.uncovered_families)
 
+
+@pytest.mark.unit
+def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup_caption(
+    tmp_path: Path,
+) -> None:
+    from lemmata_core import ConventionLock, save_conventions
+    from lemmata_kg.organizer import compact_structure_warnings
+
+    ws = tmp_path / "ws_pres"
+    (ws / "scripts").mkdir(parents=True)
+    (ws / "scripts" / "calc.py").write_text("x = 1\n", encoding="utf-8")
+    (ws / "figs").mkdir(parents=True)
+    (ws / "figs" / "plot.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+    save_conventions(
+        ConventionLock(labels={"ZXCV": "Project-defined control metric"}),
+        ws / "lemmata" / "conventions.yaml",
+    )
+
+    eng = KnowledgeGraphEngine(ws)
+    eng.upsert_node(
+        ClaimNode(
+            id="UP-01",
+            kind=ClaimKind.ASSUMPTION,
+            title="Quasi-weighted energy ratio sets baseline",
+            summary="The quasi-weighted energy ratio (QWER) captures the core bound at 0.421500.",
+            statement=(
+                "We define the quasi-weighted energy ratio (QWER) and verify DMRG convergence "
+                "using the project-defined ZXCV metric to 0.421501 versus 0.421502.\n\n"
+                "| cutoff | value |\n|---|---|\n| 10 | 0.4310200100 |\n| 20 | 0.4241100200 |\n"
+                "| 30 | 0.4220500300 |\n| 40 | 0.4216200400 |\n| 50 | 0.4215100500 |\n"
+            ),
+            priority=ClaimPriority.CORE,
+            artifacts=[
+                ArtifactRef(file="scripts/calc.py", role="script"),
+                ArtifactRef(
+                    file="figs/plot.png",
+                    role="figure",
+                    label="Spectral gap versus Hilbert-space cutoff for bare and dressed bases.",
+                ),
+            ],
+        ),
+        actor="user",
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="DOWN-OK",
+            kind=ClaimKind.NUMERIC,
+            title="Downstream sweep confirms QWER scaling",
+            summary=r"24-run sweep maps $|\chi_{01}/2\pi|$ from $0.16$ to $7.36\,\text{MHz}$ across $\Delta_{qr} \in [0.9, 2.4]\,\text{GHz}$.",
+            statement=(
+                "Using QWER from the baseline model [@blais_2021] and \\cite{koch_charge_2007}, "
+                "PSD and CPMG stay clean alongside `$HOME/calc` and `$x$` with `raw_ok_key` "
+                "and arXiv:2401.12345."
+            ),
+            artifacts=[ArtifactRef(file="scripts/calc.py", role="script")],
+        ),
+        actor="user",
+    )
+    eng.add_edge(KnowledgeEdge(source="DOWN-OK", target="UP-01", kind=EdgeKind.DEPENDS_ON), actor="user")
+
+    dup_summary = "Exact diagonalization converges monotonically across the truncation ladder."
+    eng.upsert_node(
+        ClaimNode(
+            id="BAD-01",
+            kind=ClaimKind.NUMERIC,
+            title="Dense ladder claim with bad prose",
+            summary=dup_summary,
+            statement=(
+                "### Results\n"
+                "Iteration goes from 0.4310200100 through 0.4241100200, 0.4220500300, "
+                "0.4216200400, 0.4215100500, and 0.4215010600 with raw_gap_val when PLMN isolated."
+            ),
+            artifacts=[
+                ArtifactRef(file="scripts/calc.py", role="script"),
+                ArtifactRef(file="figs/plot.png", role="figure", label=dup_summary),
+            ],
+        ),
+        actor="user",
+    )
+
+    audit = analyze_knowledge_graph(ws, include_corpus_coverage=False)
+    assert audit.dense_numeric_statement_ids == ["BAD-01"]
+    assert audit.undefined_shorthand_claim_ids == ["BAD-01"]
+    assert audit.duplicate_caption_claim_ids == ["BAD-01"]
+    assert "UP-01" not in audit.dense_numeric_statement_ids
+    assert "UP-01" not in audit.undefined_shorthand_claim_ids
+    assert "DOWN-OK" not in audit.undefined_shorthand_claim_ids
+
+    warns = compact_structure_warnings(audit, max_warnings=12)
+    assert any("Dense inline numeric prose" in w for w in warns)
+    assert any("Unexplained local shorthand" in w for w in warns)
+    assert any("duplicates summary verbatim" in w for w in warns)
+

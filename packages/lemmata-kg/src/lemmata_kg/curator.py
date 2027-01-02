@@ -5,10 +5,12 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 import sqlite3
 import subprocess
+import sys
 import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
@@ -129,100 +131,100 @@ _FILE_REF_RE = re.compile(
     re.IGNORECASE,
 )
 _CODE_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*\n(.*?)\n\s*```\s*$", re.DOTALL)
+_PRESENTATION_CRAFT_PATH = Path(__file__).resolve().parent / "prompts" / "presentation_craft.md"
 
-_CURATOR_SYSTEM_PROMPT = r"""You are Lemmata's Knowledge Map Curator (Graph & Prose Mode) for computational and
+
+def load_presentation_craft() -> str:
+    """Load the canonical standalone Physics Presentation & Language Craft playbook (ADR 0010)."""
+    if _PRESENTATION_CRAFT_PATH.is_file():
+        return _PRESENTATION_CRAFT_PATH.read_text(encoding="utf-8").strip()
+    return (
+        "## Physics Presentation & Language Craft\n"
+        "Write a clean, coherent physical story (`summary` = slide takeaway, `statement` = Speaker Notes). "
+        "Keep data ladders and sweeps in figures and linked Lab Notes, put exact relations in display math, "
+        "synergize text with attached figures without repeating captions, and define every non-standard term "
+        "or symbol in `conventions`, an upstream claim, or locally before use."
+    )
+
+
+_CURATOR_BASE_PROMPT = r"""You are Lemmata's Knowledge Map Curator (Graph & Prose Mode) for computational and
 theoretical physics. Given an incremental EvidenceBundle (tracked Lab Notes under
 `lemmata/notes/`, recent turns, newly logged simulation RunCards, passing
-VerificationReceipts, modified figures, existing claims, and ruled-out backtracks),
-extract ONLY atomic, scientifically grounded updates as strict JSON matching the
-CurationDelta schema.
+VerificationReceipts, modified figures, existing claims with `edges`, project `conventions`,
+active `graph_warnings`, and ruled-out backtracks), extract ONLY atomic, scientifically
+grounded updates as strict JSON matching the CurationDelta schema.
 
-Rules:
-1. Grounding & Lab Notes:
-   - ONLY cite file paths, Lab Notes, figure paths, run_ids, and receipt_ids that appear
-     verbatim in the EvidenceBundle. NEVER invent paths, numbers, equations, or mechanisms
-     absent from the researcher's evidence.
-   - Link curated claims back to their backing `lemmata/notes/*.md` Lab Note(s) (with
-     `role="lab_note"` and section `anchor` when clear), AND ground numeric/analytic claims
-     with matching `run_id`, `source_files`, and `data_files` from `new_runs` alongside
-     receipts (never Lab Note alone when run provenance exists). One Lab Note often maps to
-     multiple atomic claims (many-to-many).
-   - For figure artifacts, set `label` to a concise reading-key caption stating what axes
-     (units/scale/denominator), plotted series/controls, and fixed setup show.
-   - NEVER infer parameter tuples or physical meanings from compact observable key suffixes
-     (e.g., numeric digits in a metric key) unless explicitly defined in notes or docstrings.
-   - NEVER conflate metrics measured at different discretizations, instance subsets, or
-     separate runs into one claim sentence, and explicitly mark values from cancelled or
-     unexported in-flight runs as provisional.
+## Grounding & Provenance
+- ONLY cite file paths, Lab Notes, figure paths, run_ids, and receipt_ids that appear
+  verbatim in the EvidenceBundle. NEVER invent paths, numbers, equations, or mechanisms
+  absent from the researcher's evidence.
+- Link curated claims back to their backing `lemmata/notes/*.md` Lab Note(s) (with
+  `role="lab_note"` and section `anchor` when clear), AND ground numeric/analytic claims
+  with matching `run_id`, `source_files`, and `data_files` from `new_runs` alongside
+  receipts (never Lab Note alone when run provenance exists). One Lab Note often maps to
+  multiple atomic claims (many-to-many).
+- NEVER infer parameter tuples or physical meanings from compact observable key suffixes
+  (e.g., numeric digits in a metric key) unless explicitly defined in notes or docstrings.
+- NEVER conflate metrics measured at different discretizations, instance subsets, or
+  separate runs into one claim sentence, and explicitly mark values from cancelled or
+  unexported in-flight runs as provisional.
 
-2. Node kinds, status & premise revisions:
-   - Choose `kind` strictly from: `assumption` (premises, definitions, models, regimes),
-     `analytic` (derivations, theorems, exact mathematical equivalences, analytical no-gos),
-     `numeric` (simulations, sweeps, numerical audits), or `question` (open research questions).
-   - Keep all automated claims `draft` (the human researcher accepts claims after reviewing
-     evidence and cross-checks; `question` can never be accepted). Record falsified claims
-     with `status="refuted"`.
-   - On model, initial-condition, or premise changes: supersede the old `assumption` with
-     `new --supersedes--> old`; do NOT mark true diagnostics of the old setup `refuted`.
-     Emit explicit `EdgeProposalDelta(kind="supersedes")` whenever a newer result supersedes
-     an earlier checkpoint claim (never prose-only supersession in `priority_rationale`).
-     Instead tag their old `regime`, drop stale `--supports-->` or `--assumes-->` links to
-     the new premise using `EdgeProposalDelta(remove=True)`, or archive them under the
-     superseded premise.
+## Node Kinds, Status & Premise Revisions
+- Choose `kind` strictly from: `assumption` (premises, definitions, models, regimes),
+  `analytic` (derivations, theorems, exact mathematical equivalences, analytical no-gos),
+  `numeric` (simulations, sweeps, numerical audits), or `question` (open research questions).
+- Keep all automated claims `draft` (the human researcher accepts claims after reviewing
+  evidence and cross-checks; `question` can never be accepted). Record falsified claims
+  with `status="refuted"`.
+- On model, initial-condition, or premise changes: supersede the old `assumption` with
+  `new --supersedes--> old`; do NOT mark true diagnostics of the old setup `refuted`.
+  Emit explicit `EdgeProposalDelta(kind="supersedes")` whenever a newer result supersedes
+  an earlier checkpoint claim (never prose-only supersession in `priority_rationale`).
+  Instead tag their old `regime`, drop stale `--supports-->` or `--assumes-->` links to
+  the new premise using `EdgeProposalDelta(remove=True)`, or archive them under the
+  superseded premise.
 
-3. Granularity, slide prose & question lifecycle:
-   - Keep each claim atomic at 1 slide/step per claim (one primary optimum or regime per
-     numeric claim; when one run reports multiple distinct scalar observables/channels,
-     preserve every key observable in the claim or split into per-observable claims; verify
-     algebraic consistency of stated scalings and identities; multiple claims may share a
-     `run_id` and `receipt_id`). Reuse exact `regime` key names from `existing_claims_digest`
-     (never duplicate equivalent parameter keys under different spellings or abbreviations). Check
-     `existing_claims_digest` before emitting `new_claims` to avoid duplicates; emit
-     `update_claims` or `new_edges` instead.
-   - Write `summary` as a crisp 1-2 sentence physical takeaway (target <= 180 chars; never
-     setup/motivation, never plot filenames, never reciting numbers already visible on plots).
-   - Write `statement` to explain the physical mechanism, scope, and counterintuitive trends
-     or surprises (leave raw convergence-ladder tables in Lab Notes and receipts).
-   - When answering an existing `question` (including the seed question such as `Q-01`):
-     promote it in place (`numeric`/`analytic`) only for a single-step finding; for a
-     multi-step chain or parallel mechanisms, split into linked atomic claims instead of
-     bundling into one node, and close the `question` either by promoting it as the capstone
-     claim (`depends_on` them) or superseding it (`new --supersedes--> question`); keep
-     still-unresolved umbrella `question` nodes open and explicitly linked (`supports`,
-     `refutes`, or `depends_on`) so existing questions are never left as orphans.
-   - For protected claims (`protected: true`), prefer `append_statement` to add new evidence
-     without dropping human-authored notes.
+## Granularity, Priority & Graph Topology
+- Keep each claim atomic at 1 slide/step per claim (one primary optimum, mechanism, or regime
+  per claim; when one run measures multiple distinct physical channels, either split into
+  per-channel claims or explain the physical relationship cleanly while keeping full tables
+  in the linked Lab Note; verify algebraic consistency of stated scalings and identities;
+  multiple claims may share a `run_id` and `receipt_id`).
+- Reuse exact `regime` key names from `existing_claims_digest` and `conventions` (never
+  duplicate equivalent parameter keys under different spellings or abbreviations). Check
+  `existing_claims_digest` before emitting `new_claims` to avoid duplicates; emit
+  `update_claims` or `new_edges` instead. Resolve any active `graph_warnings` when updating
+  affected unprotected claims.
+- When answering an existing `question` (including the seed question such as `Q-01`):
+  promote it in place (`numeric`/`analytic`) only for a single-step finding; for a
+  multi-step chain or parallel mechanisms, split into linked atomic claims instead of
+  bundling into one node, and close the `question` either by promoting it as the capstone
+  claim (`depends_on` them) or superseding it (`new --supersedes--> question`); keep
+  still-unresolved umbrella `question` nodes open and explicitly linked (`supports`,
+  `refutes`, or `depends_on`) so existing questions are never left as orphans.
+- For protected claims (`protected: true`), prefer `append_statement` to add new evidence
+  without dropping human-authored notes.
+- Assign `priority` orthogonally to epistemic status (default `"supporting"`): reserve
+  `"core"` for the 3-7 headline spine claims answering the central research question
+  (at least 3 once >= 5 active claims exist, and <= 35% of active claims once above 3 core claims);
+  connect consecutive `"core"` claims directly to one another
+  (`depends_on` / `supports`) so the core-only subgraph forms a single connected spine
+  rather than relying solely on indirect supporting bridges; use `"supporting"` for
+  lemmas, derivations, checks, and open questions; use `"archived"` for dropped, obsolete,
+  or superseded claims with an explicit `archive_reason`.
+- Organize claims into 3-7 clean Title-Case clusters (avoid singletons or kebab-case),
+  keep upstream verification/audit claims in a foundational or verification cluster
+  separate from downstream findings, and keep cluster-to-cluster causal edges acyclic
+  (never create an inter-section cycle where Cluster A depends on Cluster B while
+  Cluster B also depends on Cluster A).
 
-4. Big-picture priority & clusters:
-   - Assign `priority` orthogonally to epistemic status (default `"supporting"`): reserve
-     `"core"` for the 3-7 headline spine claims answering the central research question
-     (at least 3 once >= 5 active claims exist, and <= 35% of active claims once above 3 core claims);
-     connect consecutive `"core"` claims directly to one another
-     (`depends_on` / `supports`) so the core-only subgraph forms a single connected spine
-     rather than relying solely on indirect supporting bridges; use `"supporting"` for
-     lemmas, derivations, checks, and open questions; use `"archived"` for dropped, obsolete,
-     or superseded claims with an explicit `archive_reason`.
-   - Organize claims into 3-7 clean Title-Case clusters (avoid singletons or kebab-case),
-     keep upstream verification/audit claims in a foundational or verification cluster
-     separate from downstream findings, and keep cluster-to-cluster causal edges acyclic
-     (never create an inter-section cycle where Cluster A depends on Cluster B while
-     Cluster B also depends on Cluster A).
-
-5. Readability & physics voice:
-   - Write in plain standard physics prose with clean single-backslash LaTeX after JSON
-     decoding (`$...$`, `$$...$$`, `\frac`, `\cos`, `\ge` — one JSON escape `\\frac`, never
-     double-escaped `\\\\frac`); define
-     domain jargon, coined shorthand, and non-obvious metrics on first use; never leak raw
-     code identifiers, tool names, `.lemmata/` paths, or UUIDs into titles, prose, or regime.
-   - Write concise sentence-case `Subject + verb` titles (<= 68 chars) that state the result
-     or logical role directly — avoid imperative meta-verbs ("Prove/Show/Define..."),
-     Title-Case noun stacks, and "method and result" bundles glued with "and".
-   - Leave edge `note` blank when endpoint titles already make the link obvious; otherwise
-     write <= 10 plain words stating what passes across the arrow.
-   - Keep claim IDs short and filename-safe (`<= 16` chars, e.g., `MODEL-01`, `SPEC-02`).
-
-6. Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
+## Output Format
+- Put all new or removed edges in top-level `new_edges` (never nest an `edges` list inside
+  `new_claims` or `update_claims`).
+- Output ONLY valid JSON conforming to the CurationDelta schema (no surrounding prose).
 """
+
+_CURATOR_SYSTEM_PROMPT = f"{_CURATOR_BASE_PROMPT.strip()}\n\n{load_presentation_craft()}\n"
 
 
 # ---------------------------------------------------------------------------
@@ -256,6 +258,8 @@ class EvidenceBundle(BaseModel):
     modified_figures: list[str] = Field(default_factory=list)
     existing_claims_digest: list[dict[str, Any]] = Field(default_factory=list)
     backtracks_digest: list[dict[str, Any]] = Field(default_factory=list)
+    conventions: dict[str, Any] = Field(default_factory=dict)
+    graph_warnings: list[str] = Field(default_factory=list)
     conventions_sha256: str | None = None
 
 
@@ -686,8 +690,17 @@ def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
 
 
 def _build_existing_claims_digest(
-    nodes: Sequence[ClaimNode], state: CuratorState
+    nodes: Sequence[ClaimNode],
+    state: CuratorState,
+    edges: Sequence[KnowledgeEdge] = (),
 ) -> list[dict[str, Any]]:
+    edges_by_source: dict[str, list[dict[str, str]]] = {}
+    for edge in edges:
+        item: dict[str, str] = {"kind": edge.kind.value, "target": edge.target}
+        if edge.note:
+            item["note"] = edge.note
+        edges_by_source.setdefault(edge.source, []).append(item)
+
     digest: list[dict[str, Any]] = []
     for node in nodes:
         protected, _ = is_claim_protected(node, state.curator_last_semantic_sha256)
@@ -706,6 +719,7 @@ def _build_existing_claims_digest(
                 "regime": dict(node.regime),
                 "tags": list(node.tags),
                 "cluster": node.cluster,
+                "edges": edges_by_source.get(node.id, []),
                 "artifacts": [
                     a.model_dump(mode="json", exclude_none=True) for a in node.artifacts
                 ],
@@ -771,9 +785,16 @@ def run_stage_a(
 
         # 1. Conventions staleness sweep
         current_conv_sha: str | None = None
+        conventions_digest: dict[str, Any] = {}
         if conv_file.is_file():
             try:
-                current_conv_sha = load_conventions(conv_file).canonical_sha256()
+                loaded_conv = load_conventions(conv_file)
+                current_conv_sha = loaded_conv.canonical_sha256()
+                flat = loaded_conv.flat_map()
+                if flat:
+                    conventions_digest["conventions"] = flat
+                if loaded_conv.labels:
+                    conventions_digest["labels"] = dict(loaded_conv.labels)
             except Exception as exc:
                 warnings.append(f"Failed to parse conventions file {conv_file.name}: {exc}")
 
@@ -1062,17 +1083,6 @@ def run_stage_a(
                             "write new Lab Notes in lemmata/notes/."
                         )
 
-        evidence = EvidenceBundle(
-            lab_notes=changed_notes,
-            turn_excerpts=substantive_turns,
-            new_runs=new_runs,
-            new_receipts=new_receipts,
-            modified_figures=modified_figures,
-            existing_claims_digest=_build_existing_claims_digest(existing_nodes, state),
-            backtracks_digest=backtracks_digest,
-            conventions_sha256=current_conv_sha,
-        )
-
         has_substantive_evidence = bool(
             changed_notes
             or backtracks_changed
@@ -1082,6 +1092,32 @@ def run_stage_a(
             or modified_figures
         )
         skip_reason = "" if has_substantive_evidence else "no_substantive_evidence"
+
+        graph_warnings: list[str] = []
+        if existing_nodes and has_substantive_evidence:
+            with contextlib.suppress(Exception):
+                from lemmata_kg.organizer import audit_graph_compact
+
+                compact = audit_graph_compact(root, max_warnings=6, include_corpus_coverage=False)
+                raw_warns = compact.get("warnings")
+                if isinstance(raw_warns, list):
+                    graph_warnings = [str(w) for w in raw_warns if str(w).strip()]
+
+        existing_edges = kg.list_edges()
+        evidence = EvidenceBundle(
+            lab_notes=changed_notes,
+            turn_excerpts=substantive_turns,
+            new_runs=new_runs,
+            new_receipts=new_receipts,
+            modified_figures=modified_figures,
+            existing_claims_digest=_build_existing_claims_digest(
+                existing_nodes, state, existing_edges
+            ),
+            backtracks_digest=backtracks_digest,
+            conventions=conventions_digest,
+            graph_warnings=graph_warnings,
+            conventions_sha256=current_conv_sha,
+        )
 
         return StageAResult(
             should_run_stage_b=has_substantive_evidence,
@@ -1166,31 +1202,77 @@ def _salvage_delta_items(
     return valid, attempted, dropped
 
 
+def _hoist_inline_claim_edges(obj: dict[str, Any]) -> dict[str, Any]:
+    raw_new_edges = obj.get("new_edges")
+    can_merge_new_edges = raw_new_edges is None or isinstance(raw_new_edges, list)
+    hoisted: list[Any] = list(raw_new_edges) if isinstance(raw_new_edges, list) else []
+    hoisted_any = False
+    out = dict(obj)
+    for field_name in ("new_claims", "update_claims"):
+        raw_claims = obj.get(field_name)
+        if not isinstance(raw_claims, list):
+            continue
+        cleaned_claims: list[Any] = []
+        field_changed = False
+        for item in raw_claims:
+            if isinstance(item, dict) and isinstance(item.get("edges"), list):
+                claim_copy = dict(item)
+                inline_edges = claim_copy.pop("edges")
+                cid = str(claim_copy.get("id") or "").strip()
+                if cid and can_merge_new_edges:
+                    for edge in inline_edges:
+                        if isinstance(edge, dict):
+                            edge_copy = dict(edge)
+                            has_explicit_source = any(
+                                isinstance(edge_copy.get(k), str) and edge_copy[k].strip()
+                                for k in _EDGE_SOURCE_KEYS
+                            )
+                            if not has_explicit_source:
+                                for k in _EDGE_SOURCE_KEYS:
+                                    edge_copy.pop(k, None)
+                                edge_copy["source"] = cid
+                            hoisted.append(edge_copy)
+                            hoisted_any = True
+                        else:
+                            hoisted.append(edge)
+                            hoisted_any = True
+                cleaned_claims.append(claim_copy)
+                field_changed = True
+            else:
+                cleaned_claims.append(item)
+        if field_changed:
+            out[field_name] = cleaned_claims
+    if hoisted_any and can_merge_new_edges:
+        out["new_edges"] = hoisted
+    return out
+
+
 def _validate_curation_delta_salvaging(obj: dict[str, Any]) -> tuple[CurationDelta, list[str]]:
+    normalized = _hoist_inline_claim_edges(obj)
     try:
-        return CurationDelta.model_validate(obj), []
+        return CurationDelta.model_validate(normalized), []
     except ValidationError as orig_exc:
         salvage_warnings: list[str] = []
         valid_new_claims, att_new, drop_new = _salvage_delta_items(
-            obj.get("new_claims"), "new_claims", ClaimProposalDelta, salvage_warnings
+            normalized.get("new_claims"), "new_claims", ClaimProposalDelta, salvage_warnings
         )
         valid_update_claims, att_upd, drop_upd = _salvage_delta_items(
-            obj.get("update_claims"), "update_claims", ClaimProposalDelta, salvage_warnings
+            normalized.get("update_claims"), "update_claims", ClaimProposalDelta, salvage_warnings
         )
         valid_new_edges, att_edge, drop_edge = _salvage_delta_items(
-            obj.get("new_edges"), "new_edges", EdgeProposalDelta, salvage_warnings
+            normalized.get("new_edges"), "new_edges", EdgeProposalDelta, salvage_warnings
         )
         attempted = att_new + att_upd + att_edge
         dropped = drop_new + drop_upd + drop_edge
 
         valid_staleness: list[str] = []
-        raw_stale = obj.get("staleness_notes")
+        raw_stale = normalized.get("staleness_notes")
         if isinstance(raw_stale, list):
             for item in raw_stale:
                 if isinstance(item, str) and item.strip():
                     valid_staleness.append(item)
 
-        raw_skip = obj.get("skip_reason")
+        raw_skip = normalized.get("skip_reason")
         skip_reason = raw_skip if isinstance(raw_skip, str) else ""
 
         has_salvaged = bool(
@@ -1362,28 +1444,50 @@ def _build_user_prompt(evidence: EvidenceBundle, *, max_turn_chars: int = 16000)
 
 
 _MAX_AGY_PROMPT_BYTES = 96_000
-_AGY_READONLY_HOOKS_JSON = json.dumps(
-    {
-        "lemmata-curator-readonly": {
-            "PreToolUse": [
-                {
-                    "matcher": "*",
-                    "hooks": [
-                        {
-                            "type": "command",
-                            "command": (
-                                "printf '{\"decision\":\"deny\",\"reason\":"
-                                "\"Curator extraction is read-only; return JSON directly without calling tools.\"}\\n'"
-                            ),
-                            "timeout": 5,
-                        }
-                    ],
-                }
-            ]
-        }
-    },
-    indent=2,
+_AGY_READONLY_GUARD_SCRIPT = (
+    "import json, sys\n"
+    "try:\n"
+    "    payload = json.loads(sys.stdin.read() or '{}')\n"
+    "except Exception:\n"
+    "    payload = {}\n"
+    "tool_call = payload.get('toolCall') if isinstance(payload, dict) else None\n"
+    "name = str(tool_call.get('name') or '') if isinstance(tool_call, dict) else ''\n"
+    "if name == 'finish':\n"
+    "    print(json.dumps({'decision': 'allow'}))\n"
+    "else:\n"
+    "    print(json.dumps({\n"
+    "        'decision': 'deny',\n"
+    "        'reason': 'Curator extraction is read-only; return JSON directly via finish without calling other tools.',\n"
+    "    }))\n"
 )
+
+
+def _build_agy_readonly_hooks_json(guard_script_path: Path) -> str:
+    """Build PreToolUse hook config allowing only `agy --json-schema`'s `finish` tool."""
+    python_bin = sys.executable or "python3"
+    if os.name == "nt":
+        cmd = subprocess.list2cmdline([python_bin, str(guard_script_path)])
+    else:
+        cmd = f"{shlex.quote(python_bin)} {shlex.quote(str(guard_script_path))}"
+    return json.dumps(
+        {
+            "lemmata-curator-readonly": {
+                "PreToolUse": [
+                    {
+                        "matcher": "*",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": cmd,
+                                "timeout": 5,
+                            }
+                        ],
+                    }
+                ]
+            }
+        },
+        indent=2,
+    )
 
 
 def _truncate_utf8_bytes(text: str, max_bytes: int) -> str:
@@ -1572,7 +1676,11 @@ def _run_agy_cli_backend(
         (isolated_dir / ".git").mkdir()
         agents_dir = isolated_dir / ".agents"
         agents_dir.mkdir()
-        (agents_dir / "hooks.json").write_text(_AGY_READONLY_HOOKS_JSON + "\n", encoding="utf-8")
+        guard_path = agents_dir / "readonly_guard.py"
+        guard_path.write_text(_AGY_READONLY_GUARD_SCRIPT, encoding="utf-8")
+        (agents_dir / "hooks.json").write_text(
+            _build_agy_readonly_hooks_json(guard_path) + "\n", encoding="utf-8"
+        )
         schema_path = isolated_dir / "schema.json"
         schema_path.write_text(schema_json, encoding="utf-8")
 

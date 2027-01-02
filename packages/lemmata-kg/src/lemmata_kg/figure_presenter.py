@@ -353,11 +353,45 @@ def _build_presenter_prompt(
     claim_id: str | None,
 ) -> str:
     notes = discover_lab_notes(root, max_excerpt_chars=1500, max_notes=6)
+    fig_set = set(figures)
+    claim_context: list[dict[str, Any]] = []
+    try:
+        eng = KnowledgeGraphEngine(root)
+        for node in eng.list_nodes():
+            if claim_id:
+                if node.id != claim_id:
+                    continue
+            elif (
+                node.status.value in {"superseded", "refuted", "quarantined"}
+                or node.priority.value == "archived"
+            ):
+                continue
+            attached = list(
+                dict.fromkeys(
+                    rel
+                    for a in node.artifacts
+                    if a.file
+                    and (rel := resolve_workspace_file(root, a.file)) is not None
+                    and rel in fig_set
+                )
+            )
+            if attached:
+                claim_context.append(
+                    {
+                        "id": node.id,
+                        "title": node.title,
+                        "summary": node.summary,
+                        "figures": attached,
+                    }
+                )
+    except Exception:
+        pass
     payload: dict[str, Any] = {
         "scope": {"study_id": study_id, "claim_id": claim_id},
         "target_figures": list(figures),
         "allowed_plotting_scripts": list(scripts),
         "plot_lint_findings": [f.model_dump(mode="json") for f in findings],
+        "attached_claims": claim_context,
         "lab_notes": [{"path": n.path, "title": n.title, "headings": n.headings} for n in notes],
     }
     return (
@@ -369,8 +403,10 @@ def _build_presenter_prompt(
         "`lemmata/figures.jsonl`, or saved `.h5`/`.npz`/`.npy`/`.csv` files.\n"
         "Do NOT call any MCP tools; inspect figures, edit plotting scripts in `allowed_plotting_scripts`, "
         "and run `--plot-only` using standard file and terminal tools only.\n"
-        "In your final response, emit one `FIGURE_CAPTIONS_JSON: {\"path/to/fig.png\": \"concise reading-key caption\"}` "
-        "line for updated figures so Lemmata persists captions safely into the figure registry and unprotected claims.\n\n"
+        "In your final response, emit one `FIGURE_CAPTIONS_JSON: {\"path/to/fig.png\": \"figure-first complementary caption\"}` "
+        "line for updated figures (stating physical quantities/axes/models, explaining non-obvious printed symbols, "
+        "using physics subjects rather than 'the blue curve', and complementing rather than copying attached claim "
+        "`summary` text verbatim) so Lemmata persists captions safely into the figure registry and unprotected claims.\n\n"
         + json.dumps(payload, indent=2, ensure_ascii=False)
     )
 

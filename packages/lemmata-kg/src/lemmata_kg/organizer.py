@@ -30,7 +30,14 @@ from typing import Any, Literal
 
 import yaml
 from lemmata_core.backtracks import load_backtracks
-from lemmata_core.config import BACKTRACKS_REL, LEMMATA_DIR, LENSES_REL, LOCAL_STATE_DIR
+from lemmata_core.config import (
+    BACKTRACKS_REL,
+    CONVENTIONS_REL,
+    LEMMATA_DIR,
+    LENSES_REL,
+    LOCAL_STATE_DIR,
+)
+from lemmata_core.conventions import load_conventions
 from lemmata_core.models import (
     ClaimKind,
     ClaimNode,
@@ -571,6 +578,9 @@ class GraphStructureAudit(BaseModel):
     figure_source_without_image_ids: list[str] = Field(default_factory=list)
     figure_source_suggestions: dict[str, str] = Field(default_factory=dict)
     uncaptioned_figure_claim_ids: list[str] = Field(default_factory=list)
+    duplicate_caption_claim_ids: list[str] = Field(default_factory=list)
+    dense_numeric_statement_ids: list[str] = Field(default_factory=list)
+    undefined_shorthand_claim_ids: list[str] = Field(default_factory=list)
     plot_lint_warnings: list[dict[str, Any]] = Field(default_factory=list)
     attached_figure_claim_count: int = 0
     unillustrated_workspace_figures: bool = False
@@ -2519,6 +2529,264 @@ def _has_epistemic_tension(
     )
 
 
+_FENCED_CODE_RE = re.compile(
+    r"(?m)^[ ]{0,3}(`{3,}|~{3,})[^\n]*\n.*?\n[ ]{0,3}\1[ \t]*$",
+    re.DOTALL,
+)
+_DISPLAY_MATH_RE = re.compile(
+    r"\$\$.*?\$\$|\\\[.*?\\\]|\\begin\{(?:equation|align|gather|multline)\*?\}.*?\\end\{(?:equation|align|gather|multline)\*?\}",
+    re.DOTALL,
+)
+_INLINE_MATH_RE = re.compile(r"\$[^$\n]+\$|\\\([^)\n]+\\\)")
+_INLINE_CODE_RE = re.compile(r"`[^`\n]+`")
+_PANDOC_OR_LATEX_REF_RE = re.compile(
+    r"\[[^\[\]\n]*@[A-Za-z0-9_.:+-]+[^\[\]\n]*\]"
+    r"|\\(?:no|foot|auto|paren|text|full|super|smart)?(?:cite|ref|eqref|label)[a-zA-Z*]*(?:\s*\[[^\]]*\])*\s*\{[^}]*\}"
+)
+_LATEX_SUBSCRIPT_RE = re.compile(r"_(?:\{[^{}\n]+\}|[A-Za-z0-9])")
+_URL_RE = re.compile(r"https?://\S+")
+_FILE_OR_EXT_RE = re.compile(
+    r"(?:[\w./-]+/[\w./-]+|[\w.-]+\.(?:py|md|png|svg|pdf|h5|hdf5|json|yaml|yml|csv|tsv|npz|tex|cpp|c|h|txt|sh|bib|sbatch|ipynb|pt|toml|jpg|jpeg|dat|pkl|log|out))(?:#[\w./-]+)?\b",
+    re.IGNORECASE,
+)
+_CLAIM_OR_RUN_ID_RE = re.compile(
+    r"\b(?:[A-Z]{1,8}-\d{1,5}|run-[A-Za-z0-9_-]+|arXiv\s*:\s*\d{4}\.\d{4,5}(?:v\d+)?)\b",
+    re.IGNORECASE,
+)
+_YEAR_TOKEN_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+_LONG_DECIMAL_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+\.\d{5,}\b")
+_MEDIUM_DECIMAL_RE = re.compile(r"(?<![A-Za-z0-9_])-?\d+\.\d{4,}\b")
+_NUMERIC_LITERAL_RE = re.compile(r"(?<![A-Za-z0-9_])-?(?:\d+\.\d+|\d{2,})(?:[eE][+-]?\d+)?\b")
+_RAW_SNAKE_CODE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
+_ALLCAPS_ACRONYM_RE = re.compile(r"\b[A-Z]{3,6}\b")
+
+_STANDARD_SCIENCE_ACRONYMS: frozenset[str] = frozenset(
+    {
+        "III", "VII", "VIII", "XII",
+        "QEC", "DFT", "MILP", "SDP", "NMR", "FCC", "HCP", "BCC",
+        "ODE", "PDE", "SDE", "SVD", "FFT", "IFFT", "GPU", "CPU", "RAM", "HPC",
+        "JSON", "HDF", "YAML", "TOML", "CSV", "NPZ", "PNG", "SVG", "PDF",
+        "API", "CLI", "SSH", "URL", "DOI", "DAG", "UUID", "UTF", "ASCII", "IEEE", "ISO",
+        "QED", "QCD", "BCS", "MCMC", "DMRG", "MPS", "MPO", "VQE", "QAOA", "CNOT", "SWAP",
+        "ISWAP", "CSS", "LDPC", "NISQ", "WKB", "RWA", "SNR", "TLS", "SQUID", "CPW",
+        "PRL", "PRA", "PRB", "PRC", "PRD", "PRE", "PRX", "RMP", "REV", "AIP", "APS", "IOP",
+        "TDVP", "TEBD", "PEPS", "MERA", "CCSD", "QMC", "DQMC", "PIMC", "VMC", "DMC",
+        "BFGS", "LBFGS", "ADMM", "KKT", "FEM", "FDM", "FVM", "PINN", "EFT", "CFT", "SUSY",
+        "BSM", "QFT", "BKT", "BEC", "DOS", "LDOS", "FGR", "GKSL", "CPTP", "POVM", "LOCC",
+        "QKD", "GHZ", "EPR", "CHSH", "BELL", "SAT", "MAXSAT", "TSP", "QMA", "BQP",
+        "DNA", "RNA", "MRI", "LED", "PSD", "VNA", "AWG", "CPMG", "SPAM", "XXZ", "TFIM",
+        "GKP", "MWPM", "OTOC", "CQED", "SFF", "RMT", "GOE", "GUE", "AKLT", "SWT", "QST",
+        "IRB", "QPU", "IID", "CDF", "ADC", "DAC", "PLL", "PID", "UHV", "MBE", "THZ",
+        "MAX", "MIN", "ALL", "NOT", "AND", "FOR", "THE", "NOTE", "TODO", "PASS", "FAIL",
+        "WARN", "ERR", "MUST", "ONLY", "ZERO", "BOTH", "EACH", "NEVER", "WHEN", "WITH",
+        "FROM", "INTO", "THAT", "THIS", "HAVE", "WILL",
+        "SIMD", "OMP", "MPI", "BLAS", "LAPACK", "ARPACK", "JAX", "CUDA",
+        "LLVM", "GCC", "GNU", "BSD", "MIT", "FIG", "SEC", "APP", "REF", "RUN", "IDS",
+        "KEY", "KEYS", "STD", "RMS", "MSE", "MAE", "RMSE", "FWHM", "LTI", "MIMO", "SISO",
+        "FPGA", "ASIC", "MEMS", "STM", "AFM", "SEM", "TEM", "XRD", "XPS", "ARPES", "INS",
+        "EELS", "SANS", "SAXS", "ESR", "TES", "MKID", "SNSPD", "CMOS", "HEMT", "TWPA",
+        "JPA", "SNAIL", "SFQ", "RSFQ", "CJJ", "RFQ", "QND", "QPT", "GST", "XEB", "DRAG",
+        "SQRT", "EXP", "LOG", "SIN", "COS", "TAN", "DET", "INF", "SUP", "NAN", "NULL",
+        "TRUE", "FALSE", "NONE", "OPEN", "CORE", "DRAFT", "MHZ", "KHZ", "MEV",
+        "KEV", "GEV", "TEV", "KIB", "MIB", "GIB", "OHM", "ATM", "MOL", "WLOG", "IFF",
+        "LHS", "RHS", "DOF", "DOFS", "PBC", "OBC", "FCI", "SCI", "SCF", "RHF", "UHF",
+        "RPA", "BSE", "DMFT", "CPA", "VCA", "MBL", "ETH", "SYK",
+        "KZM", "KPZ", "NLSE", "GPE", "TDSE", "TISE", "LLG", "BVP", "IVP",
+        "GMRES", "BICG", "SOR", "ADI", "CFL", "WENO", "ENO", "SPH", "PIC", "DNS",
+        "LES", "RANS", "VOF", "LBM", "DEM", "NEMD", "AIMD", "NVE", "NVT", "NPT", "GCMC",
+        "RDF", "MSD", "VACF", "HMC", "NUTS", "ELBO", "JSD", "MLE", "MAP",
+        "AIC", "BIC", "PCA", "ICA", "CCA", "SVM", "KNN", "CNN", "RNN", "LSTM", "GRU",
+        "MLP", "GNN", "LLM", "LLMS", "SLM", "RAG", "RLHF", "PPO", "SGD", "ADAM",
+        "NASA", "CERN", "NIST", "NSF", "DOE", "DARPA", "SIAM", "ACM", "AMS",
+    }
+)
+
+
+def _normalize_prose_for_match(text: str) -> str:
+    return re.sub(r"\s+", " ", (text or "").strip().lower()).rstrip(".!?;:")
+
+
+def _claim_has_duplicate_caption(
+    root: Path,
+    node: ClaimNode,
+    registry_figure_captions: Mapping[str, str],
+) -> bool:
+    norm_summary = _normalize_prose_for_match(node.summary)
+    if len(norm_summary) < 25:
+        return False
+    for art in node.artifacts:
+        if not art.file:
+            continue
+        rel = resolve_workspace_file(root, art.file)
+        if rel is None or Path(rel).suffix.lower() not in _RENDERABLE_IMAGE_SUFFIXES:
+            continue
+        cap = clean_figure_caption(art.label, rel) or registry_figure_captions.get(rel, "")
+        if cap and _normalize_prose_for_match(cap) == norm_summary:
+            return True
+    return False
+
+
+def _strip_numeric_noise(text: str) -> str:
+    cleaned = _URL_RE.sub(" ", text)
+    cleaned = _FILE_OR_EXT_RE.sub(" ", cleaned)
+    cleaned = _CLAIM_OR_RUN_ID_RE.sub(" ", cleaned)
+    cleaned = _LATEX_SUBSCRIPT_RE.sub(" ", cleaned)
+    return _YEAR_TOKEN_RE.sub(" ", cleaned)
+
+
+def _claim_has_dense_numeric_prose(node: ClaimNode) -> bool:
+    raw_stmt = _FENCED_CODE_RE.sub("\n\n", node.statement or "")
+    raw_stmt = _DISPLAY_MATH_RE.sub("\n\n", raw_stmt)
+    non_table_lines = [
+        ln
+        for ln in raw_stmt.splitlines()
+        if not ln.lstrip().startswith("|") and not ln.lstrip().startswith("#")
+    ]
+    for para in re.split(r"\n\s*\n", "\n".join(non_table_lines)):
+        stripped = para.strip()
+        if not stripped:
+            continue
+        cleaned = _strip_numeric_noise(stripped)
+        long_decimals = _LONG_DECIMAL_RE.findall(cleaned)
+        if len(long_decimals) >= 6:
+            return True
+        med_decimals = _MEDIUM_DECIMAL_RE.findall(cleaned)
+        if len(med_decimals) >= 8:
+            return True
+        distinct_nums = set(_NUMERIC_LITERAL_RE.findall(cleaned))
+        if len(distinct_nums) >= 12:
+            return True
+    if node.summary:
+        cleaned_sum = _strip_numeric_noise(node.summary)
+        if len(_LONG_DECIMAL_RE.findall(cleaned_sum)) >= 4:
+            return True
+        if len(set(_NUMERIC_LITERAL_RE.findall(cleaned_sum))) >= 6:
+            return True
+    return False
+
+
+def _load_conventions_vocab_text(root: Path) -> str:
+    conv_path = root / CONVENTIONS_REL
+    if not conv_path.is_file():
+        return ""
+    try:
+        conv = load_conventions(conv_path)
+    except Exception:
+        return ""
+    parts: list[str] = []
+    for k, v in conv.flat_map().items():
+        parts.append(f"{k} {v}")
+    for k, v in conv.labels.items():
+        parts.append(f"{k} {v}")
+    return "\n".join(parts)
+
+
+def _collect_claim_id_tokens(nodes: Sequence[ClaimNode]) -> set[str]:
+    tokens: set[str] = set()
+    for n in nodes:
+        cid = n.id.strip().upper()
+        if cid:
+            tokens.add(cid)
+            for seg in re.split(r"[-_]", cid):
+                if seg:
+                    tokens.add(seg)
+    return tokens
+
+
+def _build_upstream_prereq_map(
+    nodes_by_id: Mapping[str, ClaimNode],
+    edges: Sequence[KnowledgeEdge],
+) -> dict[str, set[str]]:
+    direct_upstream: dict[str, set[str]] = defaultdict(set)
+    prereq_kinds = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.VALID_IN}
+    for edge in edges:
+        if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
+            continue
+        if edge.source == edge.target:
+            continue
+        if edge.kind in prereq_kinds:
+            direct_upstream[edge.source].add(edge.target)
+        elif edge.kind == EdgeKind.SUPPORTS:
+            direct_upstream[edge.target].add(edge.source)
+
+    upstream_map: dict[str, set[str]] = {}
+    for cid in nodes_by_id:
+        visited: set[str] = set()
+        queue = deque(direct_upstream.get(cid, ()))
+        while queue:
+            curr = queue.popleft()
+            if curr == cid or curr in visited:
+                continue
+            visited.add(curr)
+            for nxt in direct_upstream.get(curr, ()):
+                if nxt not in visited:
+                    queue.append(nxt)
+        upstream_map[cid] = visited
+    return upstream_map
+
+
+def _is_acronym_defined_locally(acronym: str, full_text: str) -> bool:
+    esc = re.escape(acronym)
+    patterns = (
+        rf"\([^)\n]*\b{esc}\b[^)\n]*\)",
+        rf"\b{esc}\s*\([^)\n]{{3,}}\)",
+        rf"\b{esc}\s*(?:(?:is|denotes|stands\s+for|refers\s+to|means)\b|:|=|—|--)",
+        rf"(?:[Cc]alled|[Tt]ermed|[Dd]enoted|[Aa]bbreviated|[Nn]amed)\s+[\"']?{esc}[\"']?",
+        rf"[\"']{esc}[\"']",
+    )
+    return any(re.search(pat, full_text) for pat in patterns)
+
+
+def _find_undefined_shorthand_tokens(
+    node: ClaimNode,
+    *,
+    upstream_nodes: Sequence[ClaimNode],
+    conventions_text: str,
+    claim_id_tokens: set[str],
+) -> list[str]:
+    raw_full = "\n".join(p for p in (node.title, node.summary, node.statement) if p)
+    if not raw_full.strip():
+        return []
+    prose = _FENCED_CODE_RE.sub(" ", raw_full)
+    prose = _INLINE_CODE_RE.sub(" ", prose)
+    prose = _DISPLAY_MATH_RE.sub(" ", prose)
+    prose = _INLINE_MATH_RE.sub(" ", prose)
+    prose = _PANDOC_OR_LATEX_REF_RE.sub(" ", prose)
+    prose = _URL_RE.sub(" ", prose)
+    prose = _FILE_OR_EXT_RE.sub(" ", prose)
+    prose = _CLAIM_OR_RUN_ID_RE.sub(" ", prose)
+
+    known_upstream_text = "\n".join(
+        [
+            conventions_text,
+            *(f"{u.title}\n{u.summary}\n{u.statement}" for u in upstream_nodes),
+        ]
+    )
+
+    flagged: list[str] = []
+    seen: set[str] = set()
+
+    for tok in _RAW_SNAKE_CODE_RE.findall(prose):
+        if tok in seen:
+            continue
+        if conventions_text and re.search(rf"\b{re.escape(tok)}\b", conventions_text):
+            continue
+        seen.add(tok)
+        flagged.append(tok)
+
+    for acr in _ALLCAPS_ACRONYM_RE.findall(prose):
+        if acr in seen or acr in _STANDARD_SCIENCE_ACRONYMS or acr in claim_id_tokens:
+            continue
+        if known_upstream_text and re.search(rf"\b{re.escape(acr)}\b", known_upstream_text):
+            continue
+        if _is_acronym_defined_locally(acr, raw_full):
+            continue
+        seen.add(acr)
+        flagged.append(acr)
+
+    return flagged
+
+
 def analyze_knowledge_graph(
     workspace_root: Path | str,
     *,
@@ -2685,6 +2953,27 @@ def analyze_knowledge_graph(
                 break
     figure_source_without_image_ids = sorted(figure_source_suggestions)
     uncaptioned_figure_claim_ids.sort()
+    duplicate_caption_claim_ids = sorted(
+        n.id
+        for n in active_nodes
+        if _claim_has_duplicate_caption(root, n, registry_figure_captions)
+    )
+    dense_numeric_statement_ids = sorted(
+        n.id for n in active_nodes if _claim_has_dense_numeric_prose(n)
+    )
+    conventions_text = _load_conventions_vocab_text(root)
+    all_claim_id_tokens = _collect_claim_id_tokens(nodes)
+    upstream_prereq_map = _build_upstream_prereq_map(nodes_by_id, edges)
+    undefined_shorthand_claim_ids = sorted(
+        n.id
+        for n in active_nodes
+        if _find_undefined_shorthand_tokens(
+            n,
+            upstream_nodes=[nodes_by_id[uid] for uid in upstream_prereq_map.get(n.id, ()) if uid in nodes_by_id],
+            conventions_text=conventions_text,
+            claim_id_tokens=all_claim_id_tokens,
+        )
+    )
 
     # Deterministic plot linting across active claim figures and referenced plotting scripts
     plot_lint_warnings: list[dict[str, Any]] = []
@@ -3048,6 +3337,41 @@ def analyze_knowledge_graph(
             f"{preview}{extra}. Add a figure artifact label or log_study_run figure_captions explaining "
             "axes (units/denominators), plotted series/controls, and fixed setup."
         )
+    if duplicate_caption_claim_ids:
+        preview = ", ".join(duplicate_caption_claim_ids[:6])
+        extra = (
+            f" (+{len(duplicate_caption_claim_ids) - 6} more)"
+            if len(duplicate_caption_claim_ids) > 6
+            else ""
+        )
+        issues.append(
+            f"Active claims whose figure caption duplicates summary verbatim ({len(duplicate_caption_claim_ids)}): "
+            f"{preview}{extra}. Keep figure captions complementary (what is plotted, symbols/keys, and a short takeaway)."
+        )
+    if dense_numeric_statement_ids:
+        preview = ", ".join(dense_numeric_statement_ids[:6])
+        extra = (
+            f" (+{len(dense_numeric_statement_ids) - 6} more)"
+            if len(dense_numeric_statement_ids) > 6
+            else ""
+        )
+        issues.append(
+            f"Active claims with dense inline numeric walls in prose ({len(dense_numeric_statement_ids)}): "
+            f"{preview}{extra}. Keep convergence ladders and multi-instance sweeps in figures or linked Lab Notes, "
+            "and focus claim prose on the physical mechanism and headline numbers."
+        )
+    if undefined_shorthand_claim_ids:
+        preview = ", ".join(undefined_shorthand_claim_ids[:6])
+        extra = (
+            f" (+{len(undefined_shorthand_claim_ids) - 6} more)"
+            if len(undefined_shorthand_claim_ids) > 6
+            else ""
+        )
+        issues.append(
+            f"Active claims with unexplained local shorthand or raw code identifiers ({len(undefined_shorthand_claim_ids)}): "
+            f"{preview}{extra}. Define every non-standard acronym or symbol in conventions.yaml, an upstream prerequisite "
+            "claim, or locally before use, and replace raw code identifiers with plain physics terms."
+        )
     if epistemic_tension_ids:
         severe_tension_ids = [
             cid
@@ -3147,6 +3471,9 @@ def analyze_knowledge_graph(
         figure_source_without_image_ids=figure_source_without_image_ids,
         figure_source_suggestions=figure_source_suggestions,
         uncaptioned_figure_claim_ids=uncaptioned_figure_claim_ids,
+        duplicate_caption_claim_ids=duplicate_caption_claim_ids,
+        dense_numeric_statement_ids=dense_numeric_statement_ids,
+        undefined_shorthand_claim_ids=undefined_shorthand_claim_ids,
         plot_lint_warnings=plot_lint_warnings,
         attached_figure_claim_count=attached_figure_claim_count,
         unillustrated_workspace_figures=unillustrated_workspace_figures,
@@ -3315,6 +3642,36 @@ def compact_structure_warnings(
         warnings.append(
             f"Uncaptioned figures on active claims (add figure artifact label or log_study_run figure_captions "
             f"for axes, units/denominators, controls, and setup): {preview}{extra}."
+        )
+    if audit.duplicate_caption_claim_ids:
+        preview = ", ".join(audit.duplicate_caption_claim_ids[:6])
+        extra = (
+            f" (+{len(audit.duplicate_caption_claim_ids) - 6} more)"
+            if len(audit.duplicate_caption_claim_ids) > 6
+            else ""
+        )
+        warnings.append(
+            f"Figure caption duplicates summary verbatim (make caption complementary, not identical): {preview}{extra}."
+        )
+    if audit.dense_numeric_statement_ids:
+        preview = ", ".join(audit.dense_numeric_statement_ids[:6])
+        extra = (
+            f" (+{len(audit.dense_numeric_statement_ids) - 6} more)"
+            if len(audit.dense_numeric_statement_ids) > 6
+            else ""
+        )
+        warnings.append(
+            f"Dense inline numeric prose (keep full ladders/sweeps in figures or linked Lab Notes; tell the physics story): {preview}{extra}."
+        )
+    if audit.undefined_shorthand_claim_ids:
+        preview = ", ".join(audit.undefined_shorthand_claim_ids[:6])
+        extra = (
+            f" (+{len(audit.undefined_shorthand_claim_ids) - 6} more)"
+            if len(audit.undefined_shorthand_claim_ids) > 6
+            else ""
+        )
+        warnings.append(
+            f"Unexplained local shorthand or code identifiers (define in conventions.yaml, an upstream claim, or locally before use): {preview}{extra}."
         )
     if audit.orphan_claim_ids:
         warnings.append(f"Orphan claims with zero edges: {', '.join(audit.orphan_claim_ids)}.")

@@ -17,6 +17,7 @@ Decisions are **append-only**. Once accepted, a record is not rewritten to refle
 | [0007](0007-native-vscode-editorial-monograph-and-acpira-sidebar-ui.md) | Lock host-native UI design system: native `--vscode-*` chrome + Editorial Monograph system serif, unified `36 px` topbar, docked resizable split panes, scientific data framing, and Pure Acpira Sans flat sidebar | Accepted (`Working` -> `Draft` in v0.6.0) | 2026-12-28 |
 | [0008](0008-compact-knowledge-map-legend-and-uniform-macro-edges.md) | Lock compact wrapping Knowledge Map `?` legend (omitting `Controls`, `Status`, and Macro edge splits) and uniform brand highlighting for incident Macro edges and connected sections | Accepted | 2026-12-30 |
 | [0009](0009-agent-workflow-role-separation-and-prompt-design.md) | Adopt `AGENT_WORKFLOW_CANON.md`: three-role separation (`Researcher`, `Verifier`, two-mode `Curator / Presenter`), Git-tracked `lemmata/notes/` Lab Notes vs. `lemmata/claims/` slides, two-speed live monitoring, and performance-first role-scoped prompt design | Accepted | 2026-12-31 |
+| [0010](0010-three-medium-presentation-and-definition-closure.md) | Lock three-medium presentation synergy (images/Lab Notes for data, story for physics, math for math), upstream-or-local definition closure, standalone presentation playbook, and conservative Layer-1 prose checks | Accepted | 2027-01-01 |
 
 ## Lightweight template
 

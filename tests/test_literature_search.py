@@ -681,3 +681,81 @@ def test_mcp_ground_citation_tool_online_fallback_schema_and_dedup(
         assert bad_limit["error_type"] == "ValueError"
     finally:
         mock_client.close()
+
+
+@pytest.mark.unit
+def test_pr13_crossref_and_arxiv_utf8_decoding_html_entities_and_mojibake_repair() -> None:
+    from lemmata_verify.literature import _clean_bibliographic_text
+
+    utf8_json = (
+        b"\xef\xbb\xbf"
+        + json.dumps(
+            {
+                "message": {
+                    "DOI": "10.1234/example.1999",
+                    "title": ["SchrÃ¶dingerâ€”Pauli &amp; oscillator bounds"],
+                    "author": [
+                        {"given": "LÃ¡szlÃ³", "family": "KovÃ¡cs"},
+                        {"given": "Paul", "family": "ErdÅ‘s"},
+                    ],
+                    "published-print": {"date-parts": [[1999]]},
+                    "abstract": (
+                        "<jats:p>Force constant 1.2 eV/&Aring;&sup2; for 1/r&sup2; potentials "
+                        "by LÃ¡szlÃ³ KovÃ¡cs.</jats:p>"
+                    ),
+                }
+            },
+            ensure_ascii=False,
+        ).encode("utf-8")
+    )
+    arxiv_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        "<entry>"
+        "<id>http://arxiv.org/abs/2401.12345v1</id>"
+        "<title>Surface tension 1.2 eV/Å² and volume 15.4 Å³</title>"
+        "<summary>Diameter Ø±0.1 mm, Weiß¹ and Gauß², SchrÃ¶dinger—Pauli.</summary>"
+        "<author><name>Ã‰tienne MÃ¼ller</name></author>"
+        "<published>2024-01-10T00:00:00Z</published>"
+        "</entry>"
+        "</feed>"
+    ).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "api.crossref.org" in str(request.url):
+            return httpx.Response(
+                200,
+                content=utf8_json,
+                headers={"content-type": "application/json"},
+            )
+        if "export.arxiv.org" in str(request.url):
+            return httpx.Response(
+                200,
+                content=arxiv_xml,
+                headers={"content-type": "application/atom+xml"},
+            )
+        return httpx.Response(404)
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        adapter = ZoteroArxivAdapter(http_client=client, min_arxiv_interval=0.0)
+        rec = adapter.lookup_doi("10.1234/example.1999")
+        assert rec is not None
+        assert rec.authors == ["László Kovács", "Paul Erdős"]
+        assert rec.key == "Kovacs1999"
+        assert rec.title == "Schrödinger—Pauli & oscillator bounds"
+        assert rec.excerpt is not None
+        assert "1.2 eV/Å²" in rec.excerpt
+        assert "1/r²" in rec.excerpt
+        assert "László Kovács" in rec.excerpt
+
+        arxiv_rec = adapter.lookup_arxiv("2401.12345")
+        assert arxiv_rec is not None
+        assert arxiv_rec.title == "Surface tension 1.2 eV/Å² and volume 15.4 Å³"
+        assert arxiv_rec.authors == ["Étienne Müller"]
+        assert arxiv_rec.excerpt == "Diameter Ø±0.1 mm, Weiß¹ and Gauß², Schrödinger—Pauli."
+    finally:
+        client.close()
+
+    assert _clean_bibliographic_text("3.5 Å±0.02 and 1.2 Å·K") == "3.5 Å±0.02 and 1.2 Å·K"
+    assert _clean_bibliographic_text("Upstream B\ufffdlint") == "Upstream B\ufffdlint"

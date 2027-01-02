@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import html
+import json
 import os
 import re
 import sqlite3
@@ -44,7 +46,113 @@ _ARXIV_BOOLEAN_OPS = frozenset({"AND", "OR", "NOT", "ANDNOT"})
 _DOI_RE = re.compile(r"^10\.\d{4,9}/\S+$")
 _YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
 _NON_ALNUM_RE = re.compile(r"[^a-z0-9]+")
+_MOJIBAKE_3BYTE_LEADS = frozenset("âãï")
+_MOJIBAKE_2BYTE_LEADS = frozenset("ÂÃÄÅÆÈÎÏÐÑ")
+_ANGSTROM_UNIT_SUFFIXES = frozenset("°±²³µ·¹")
+_MOJIBAKE_LEAD_RE = re.compile(r"[ÂÃÄÅÆÈÎÏÐÑâãï]")
 _MAX_QUERY_TOKENS = 20
+
+
+def _cp1252_or_latin1_byte(ch: str) -> int | None:
+    try:
+        raw = ch.encode("cp1252")
+    except UnicodeEncodeError:
+        code = ord(ch)
+        return code if 0x80 <= code <= 0xFF else None
+    return raw[0] if len(raw) == 1 else None
+
+
+def _repair_utf8_latin1_mojibake(text: str) -> str:
+    if not text or not _MOJIBAKE_LEAD_RE.search(text):
+        return text
+    out: list[str] = []
+    idx = 0
+    length = len(text)
+    while idx < length:
+        ch0 = text[idx]
+        if ch0 in _MOJIBAKE_3BYTE_LEADS and idx + 2 < length:
+            b0 = _cp1252_or_latin1_byte(ch0)
+            b1 = _cp1252_or_latin1_byte(text[idx + 1])
+            b2 = _cp1252_or_latin1_byte(text[idx + 2])
+            if (
+                b0 is not None
+                and b1 is not None
+                and b2 is not None
+                and 0x80 <= b1 <= 0xBF
+                and 0x80 <= b2 <= 0xBF
+            ):
+                try:
+                    decoded = bytes((b0, b1, b2)).decode("utf-8")
+                except UnicodeDecodeError:
+                    decoded = ""
+                if len(decoded) == 1 and decoded != "\ufffd" and unicodedata.category(decoded) != "Cc":
+                    out.append(decoded)
+                    idx += 3
+                    continue
+        if ch0 in _MOJIBAKE_2BYTE_LEADS and idx + 1 < length:
+            ch1 = text[idx + 1]
+            if not (ch0 in {"Å", "Ä"} and ch1 in _ANGSTROM_UNIT_SUFFIXES):
+                b0 = _cp1252_or_latin1_byte(ch0)
+                b1 = _cp1252_or_latin1_byte(ch1)
+                if (
+                    b0 is not None
+                    and b1 is not None
+                    and 0x80 <= b1 <= 0xBF
+                    and not (ch0 == "Â" and b1 < 0xA0)
+                ):
+                    try:
+                        decoded = bytes((b0, b1)).decode("utf-8")
+                    except UnicodeDecodeError:
+                        decoded = ""
+                    if (
+                        len(decoded) == 1
+                        and decoded != "\ufffd"
+                        and unicodedata.category(decoded) != "Cc"
+                    ):
+                        out.append(decoded)
+                        idx += 2
+                        continue
+        out.append(ch0)
+        idx += 1
+    return "".join(out)
+
+
+def _clean_bibliographic_text(text: str) -> str:
+    if not text:
+        return ""
+    cleaned = _repair_utf8_latin1_mojibake(text)
+    cleaned = html.unescape(cleaned)
+    cleaned = _repair_utf8_latin1_mojibake(cleaned)
+    cleaned = unicodedata.normalize("NFC", cleaned)
+    return " ".join(cleaned.split())
+
+
+def _decode_http_bytes(content: bytes, declared_encoding: str | None = None) -> str:
+    if not content:
+        return ""
+    try:
+        return content.decode("utf-8-sig")
+    except UnicodeDecodeError:
+        pass
+    if declared_encoding:
+        enc = declared_encoding.strip().lower()
+        if enc and enc not in {"utf-8", "utf8", "utf-8-sig"}:
+            try:
+                return content.decode(enc)
+            except (LookupError, UnicodeDecodeError):
+                pass
+    try:
+        return content.decode("cp1252")
+    except UnicodeDecodeError:
+        return content.decode("utf-8-sig", errors="replace")
+
+
+def _parse_json_response(resp: httpx.Response) -> Any:
+    raw = getattr(resp, "content", None)
+    if isinstance(raw, (bytes, bytearray)) and raw:
+        text = _decode_http_bytes(bytes(raw), getattr(resp, "encoding", None))
+        return json.loads(text)
+    return resp.json()
 
 _ATOM_NS = {
     "atom": "http://www.w3.org/2005/Atom",
@@ -281,7 +389,7 @@ def _parse_arxiv_entry(
         return None
 
     title_el = entry.find("atom:title", _ATOM_NS)
-    title = " ".join((title_el.text or "").split()) if title_el is not None else ""
+    title = _clean_bibliographic_text(title_el.text or "") if title_el is not None else ""
     if not title or title.lower() == "error":
         return None
 
@@ -292,7 +400,7 @@ def _parse_arxiv_entry(
     for author_el in entry.findall("atom:author", _ATOM_NS):
         name_el = author_el.find("atom:name", _ATOM_NS)
         if name_el is not None and name_el.text:
-            name = " ".join(name_el.text.split())
+            name = _clean_bibliographic_text(name_el.text)
             if name:
                 authors.append(name)
 
@@ -317,7 +425,7 @@ def _parse_arxiv_entry(
 
     summary_el = entry.find("atom:summary", _ATOM_NS)
     excerpt = (
-        " ".join((summary_el.text or "").split())[:500] or None
+        _clean_bibliographic_text(summary_el.text)[:500] or None
         if summary_el is not None and summary_el.text
         else None
     )
@@ -365,10 +473,10 @@ def _parse_crossref_work(
     if isinstance(titles, list):
         for candidate in titles:
             if isinstance(candidate, str) and candidate.strip():
-                title = " ".join(candidate.split())
+                title = _clean_bibliographic_text(candidate)
                 break
     elif isinstance(titles, str):
-        title = " ".join(titles.split())
+        title = _clean_bibliographic_text(titles)
     if not title:
         return None
 
@@ -388,11 +496,11 @@ def _parse_crossref_work(
         for entry in raw_authors:
             if not isinstance(entry, dict):
                 continue
-            given = str(entry.get("given", "")).strip()
-            family = str(entry.get("family", "")).strip()
+            given = _clean_bibliographic_text(str(entry.get("given", "")))
+            family = _clean_bibliographic_text(str(entry.get("family", "")))
             full = f"{given} {family}".strip() if given else family
             if not full and entry.get("name"):
-                full = str(entry["name"]).strip()
+                full = _clean_bibliographic_text(str(entry["name"]))
             if full:
                 authors.append(full)
 
@@ -410,7 +518,7 @@ def _parse_crossref_work(
 
     abstract = message.get("abstract")
     excerpt = (
-        " ".join(re.sub(r"<[^>]+>", " ", str(abstract)).split())[:500] or None
+        _clean_bibliographic_text(re.sub(r"<[^>]+>", " ", str(abstract)))[:500] or None
         if isinstance(abstract, str) and abstract.strip()
         else None
     )
@@ -642,7 +750,13 @@ class ZoteroArxivAdapter:
         if resp is None or resp.status_code != 200:
             return None
 
-        records = _parse_arxiv_feed(resp.text, fallback_arxiv_id=canonical)
+        raw_xml = getattr(resp, "content", None)
+        xml_text = (
+            _decode_http_bytes(bytes(raw_xml), getattr(resp, "encoding", None))
+            if isinstance(raw_xml, (bytes, bytearray)) and raw_xml
+            else resp.text
+        )
+        records = _parse_arxiv_feed(xml_text, fallback_arxiv_id=canonical)
         return records[0] if records else None
 
     def search_arxiv(self, query: str, limit: int = 8) -> list[CitationRecord]:
@@ -671,7 +785,13 @@ class ZoteroArxivAdapter:
         if resp is None or resp.status_code != 200:
             return []
 
-        return _parse_arxiv_feed(resp.text)[:cap]
+        raw_xml = getattr(resp, "content", None)
+        xml_text = (
+            _decode_http_bytes(bytes(raw_xml), getattr(resp, "encoding", None))
+            if isinstance(raw_xml, (bytes, bytearray)) and raw_xml
+            else resp.text
+        )
+        return _parse_arxiv_feed(xml_text)[:cap]
 
     def lookup_doi(self, doi: str) -> CitationRecord | None:
         """Resolve a DOI via CrossRef, returning `None` on 404 or error (never hallucinates)."""
@@ -688,7 +808,7 @@ class ZoteroArxivAdapter:
             return None
 
         try:
-            payload: dict[str, Any] = resp.json()
+            payload: dict[str, Any] = _parse_json_response(resp)
         except ValueError:
             return None
 
@@ -717,7 +837,7 @@ class ZoteroArxivAdapter:
             return []
 
         try:
-            payload: Any = resp.json()
+            payload: Any = _parse_json_response(resp)
         except ValueError:
             return []
 

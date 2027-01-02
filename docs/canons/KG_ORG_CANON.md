@@ -4,13 +4,14 @@
 
 ## 1. Core Principle: Preserve Everything, Prioritize From the Big Picture
 
-A real physics research workspace accumulates derivations, iterative draft versions, numerical audits, side explorations, dropped applications, and obsolete approaches over months. A useful Living Knowledge Graph obeys two simultaneous rules:
+A real physics research workspace accumulates derivations, iterative draft versions, numerical audits, side explorations, dropped applications, and obsolete approaches over months. A useful Living Knowledge Graph obeys three simultaneous rules:
 
 1. **Zero Institutional Amnesia (Preserve Everything Learned):** Core results, supporting proofs, open explorations, caveats, negative results, and dropped or superseded ideas all belong in `lemmata/claims/` (with detailed technical records in `lemmata/notes/` and ruled-out regimes in `lemmata/BACKTRACKS.md`). Never discard dropped or exploratory work just because it will not enter a paper's main text.
 2. **Big-Picture Narrative Priority (Orthogonal to Truth Status):** Every claim carries a `priority` across 3 tiers (`core`, `supporting`, `archived`; legacy `exploratory` normalizes to `supporting`), optional `archive_reason` (`priority_rationale` accepted as alias), and DAG-auto-derived `spine_order` for `core` spine claims, strictly separate from canonical epistemic `status` (`draft`, `accepted`, `stale`, `refuted`, `superseded`, `quarantined`; legacy `working`/`proposed`/`verified` aliases normalize at read/write boundaries):
    - **`core` (Headline Spine):** The 3–7 foundational physical claims, theorems, or no-go results that directly answer the project's central research question and form a connected logical arc. Never inflate `core` above ~35% of claims in a multi-workstream project.
    - **`supporting` (Proofs, Recipes, Open Explorations, Caveats & Appendix Material):** Technical lemmas, formal derivations, computational frameworks, open questions or exploratory branches, special-case constructions, and numerical verification or audit studies that substantiate or qualify `core` claims (legacy `exploratory` normalizes here).
    - **`archived` (Dropped, Obsolete & Superseded Work):** Earlier draft versions, retired metrics, abandoned coupling schemes, and dead ends retained explicitly with `archive_reason` and incoming `supersedes` or `refutes` edges so future sessions never repeat discarded paths.
+3. **Three-Medium Synergy & Upstream-or-Local Definition Closure ([ADR 0010](../decisions/0010-three-medium-presentation-and-definition-closure.md)):** Figures, datasets, and `lemmata/notes/` Lab Notes carry data points, sweeps, and full-precision ladders; claim prose (`summary`/`statement`) tells a clean, coherent physics story that actively uses attached figures and points naturally to Lab Notes or runs without duplicating captions or reciting tables; display math (`$$...$$`) states exact relations cleanly; and every non-standard term, acronym, or symbol is defined once in `lemmata/conventions.yaml`, an upstream prerequisite claim, or before/at first use locally.
 
 ---
 
@@ -43,7 +44,7 @@ Each independent cold-reader reviewer inspects ONLY the produced `lemmata/claims
 2. **Retention & Containment of Dropped/Exploratory Work (20 pts):** Are exploratory studies, side applications, obsolete drafts, and superseded framings preserved cleanly at `supporting`/`archived` priority with explicit `supersedes`/`refutes` links rather than deleted or promoted into `core`?
 3. **Scientific Rigor & Epistemic Honesty (20 pts):** Are physical claims accurate, units/notation valid, and unresolved numerical caveats or validation gaps honestly marked (`draft`/`stale`/`refuted`) instead of overstated?
 4. **Causal DAG Soundness & Grounding (20 pts):** Are edges (`depends_on`, `supports`, `supersedes`, `refutes`, `assumes`) physically sound, non-circular, atomic, and grounded to real source files?
-5. **Visual & Cartographic Information Delivery (15 pts):** On the rendered Macro/Meso/Micro/Inspector/320 px screenshots, does a physicist grasp the logical hierarchy at a glance, distinguish `core` vs. `supporting`/`archived` immediately, and read math/takeaways cleanly in Micro view without raw LaTeX leaks or clipping?
+5. **Visual, Narrative & Cartographic Information Delivery (15 pts):** On the rendered Macro/Meso/Micro/Inspector/320 px screenshots and claim text, does a physicist grasp the logical hierarchy at a glance, read a coherent physics story where figures, math, captions, and Lab Notes synergize without number-soup or repetition, encounter zero undefined local terms/symbols, and see clean math/takeaways without raw LaTeX leaks or clipping?
 
 ### Lens 2 — Non-Dogmatic Reference Comparison Against the Paper's Logic (1 Independent Reviewer)
 
