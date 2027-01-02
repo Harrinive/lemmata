@@ -416,20 +416,27 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
 
     if include_audit:
         claim_figure_map: dict[str, list[str]] = {}
+        claim_captioned: set[str] = set()
         try:
+            from lemmata_core.text_sanitize import clean_figure_caption
             from lemmata_kg import KnowledgeGraphEngine, analyze_knowledge_graph
 
             eng = KnowledgeGraphEngine(workspace_dir)
             for node in eng.list_nodes():
-                figs = [
-                    a.file.replace("\\", "/").lstrip("./")
-                    for a in node.artifacts
-                    if a.file and Path(a.file).suffix.lower() in FIGURE_SUFFIXES
-                ]
+                figs = []
+                for a in node.artifacts:
+                    if a.file and Path(a.file).suffix.lower() in FIGURE_SUFFIXES:
+                        rel_f = a.file.replace("\\", "/").lstrip("./")
+                        figs.append(rel_f)
+                        if clean_figure_caption(a.label, rel_f):
+                            claim_captioned.add(rel_f)
                 if figs:
                     claim_figure_map[node.id] = figs
 
-            audit = analyze_knowledge_graph(workspace_dir)
+            audit = analyze_knowledge_graph(
+                workspace_dir,
+                excluded_family_prefixes=("files/",),
+            )
             dumped = audit.model_dump(mode="json")
             issues = dumped.pop("issues", [])
             out["kg_audit"] = {
@@ -447,7 +454,7 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
                 for p in sorted(workspace_dir.rglob("*.py"))
                 if not any(part in _IGNORED_WALK_PARTS for part in p.relative_to(workspace_dir).parts)
             ][:40]
-            captioned = _captioned_figures_from_registry(figs_jsonl)
+            captioned = _captioned_figures_from_registry(figs_jsonl) | claim_captioned
             uncaptioned = [f for f in figures_on_disk if f not in captioned]
             lints = lint_workspace_figures(
                 workspace_dir,

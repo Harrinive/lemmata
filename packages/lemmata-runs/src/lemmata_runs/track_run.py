@@ -623,32 +623,66 @@ def _compute_code_and_convention_hashes(
 
 _PYTHON_EXE_RE = re.compile(r"^python(?:\d+(?:\.\d+)*)?(?:\.exe)?$", re.IGNORECASE)
 _MODULE_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*$")
+_PR_SET_PDEATHSIG = 1
+_LINUX_PRCTL: Any | None = None
+_LINUX_PRCTL_RESOLVED = False
+_PY_ARG_OPTS = frozenset({"-W", "-X", "--check-hash-based-pycs"})
+_PY_FLAG_CHARS = frozenset("bBdEiIOqRsSuvP")
+
+
+def _resolve_linux_prctl() -> Any | None:
+    global _LINUX_PRCTL, _LINUX_PRCTL_RESOLVED
+    if not _LINUX_PRCTL_RESOLVED:
+        _LINUX_PRCTL_RESOLVED = True
+        if sys.platform.startswith("linux"):
+            try:
+                libc = ctypes.CDLL(None)
+                prctl = libc.prctl
+                prctl.argtypes = (
+                    ctypes.c_int,
+                    ctypes.c_ulong,
+                    ctypes.c_ulong,
+                    ctypes.c_ulong,
+                    ctypes.c_ulong,
+                )
+                prctl.restype = ctypes.c_int
+                _LINUX_PRCTL = prctl
+            except Exception:
+                _LINUX_PRCTL = None
+    return _LINUX_PRCTL
 
 
 def _make_linux_pdeathsig_preexec() -> Callable[[], None] | None:
-    """Return a preexec_fn setting PR_SET_PDEATHSIG=SIGTERM on Linux when single-threaded."""
     if not sys.platform.startswith("linux") or threading.active_count() != 1:
         return None
-    try:
-        libc = ctypes.CDLL(None)
-        prctl = libc.prctl
-        prctl.argtypes = (ctypes.c_int, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong, ctypes.c_ulong)
-        prctl.restype = ctypes.c_int
-        parent_pid = os.getpid()
-        sig_term = int(signal.SIGTERM)
-    except Exception:
+    prctl = _resolve_linux_prctl()
+    if prctl is None:
         return None
+    parent_pid = os.getpid()
+    sig_term = int(signal.SIGTERM)
+    reset_sigs = [signal.SIGINT, signal.SIGTERM]
+    if hasattr(signal, "SIGHUP"):
+        reset_sigs.append(signal.SIGHUP)
 
     def _set_pdeathsig() -> None:
-        prctl(1, sig_term, 0, 0, 0)
+        for sig in reset_sigs:
+            with contextlib.suppress(OSError, ValueError):
+                signal.signal(sig, signal.SIG_DFL)
+        prctl(_PR_SET_PDEATHSIG, sig_term, 0, 0, 0)
         if os.getppid() != parent_pid:
-            os.kill(os.getpid(), sig_term)
+            os._exit(128 + sig_term)
 
     return _set_pdeathsig
 
 
+def _normalize_grace_seconds(value: float, *, default: float) -> float:
+    val = float(value)
+    if not math.isfinite(val) or val < 0:
+        return default
+    return max(0.05, val)
+
+
 def _terminate_process_group(pgid: int, *, grace_seconds: float = 1.0) -> None:
-    """Send SIGTERM then SIGKILL to a POSIX process group if any member survives."""
     if os.name != "posix" or pgid <= 0:
         return
     try:
@@ -657,17 +691,52 @@ def _terminate_process_group(pgid: int, *, grace_seconds: float = 1.0) -> None:
         return
     with contextlib.suppress(OSError):
         os.killpg(pgid, signal.SIGTERM)
-    deadline = time.monotonic() + max(0.05, float(grace_seconds))
+    deadline = time.monotonic() + _normalize_grace_seconds(grace_seconds, default=1.0)
     while time.monotonic() < deadline:
         try:
             os.killpg(pgid, 0)
-        except ProcessLookupError:
-            return
         except OSError:
             return
         time.sleep(0.05)
     with contextlib.suppress(OSError):
         os.killpg(pgid, signal.SIGKILL)
+
+
+def _scan_python_module_invocation(tokens: list[str], start_idx: int) -> tuple[str | None, int]:
+    j = start_idx + 1
+    while j < len(tokens):
+        opt = tokens[j].strip("'\"")
+        if not opt or opt in {"-", "--"}:
+            return None, j
+        if opt == "-m":
+            if j + 1 < len(tokens):
+                return tokens[j + 1], j + 2
+            return None, j + 1
+        if opt.startswith("-m") and len(opt) > 2:
+            return opt[2:], j + 1
+        if opt == "-c" or opt.startswith("-c"):
+            return None, j
+        if opt in _PY_ARG_OPTS:
+            j += 2 if j + 1 < len(tokens) else 1
+            continue
+        if opt.startswith(("-W", "-X", "--check-hash-based-pycs=")):
+            j += 1
+            continue
+        if opt.startswith("-") and not opt.startswith("--") and len(opt) > 1:
+            flags = opt[1:]
+            if "m" in flags:
+                prefix, rest = flags.split("m", 1)
+                if all(ch in _PY_FLAG_CHARS for ch in prefix):
+                    if rest:
+                        return rest, j + 1
+                    if j + 1 < len(tokens):
+                        return tokens[j + 1], j + 2
+                    return None, j + 1
+            if all(ch in _PY_FLAG_CHARS for ch in flags):
+                j += 1
+                continue
+        return None, j
+    return None, j
 
 
 def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
@@ -700,25 +769,26 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
         if not cleaned or not _MODULE_NAME_RE.match(cleaned):
             return
         mod_rel = Path(*cleaned.split("."))
-        candidates = (
-            mod_rel.with_suffix(".py"),
-            mod_rel / "__main__.py",
-            mod_rel / "__init__.py",
-            Path("src") / mod_rel.with_suffix(".py"),
-            Path("src") / mod_rel / "__main__.py",
-            Path("src") / mod_rel / "__init__.py",
-        )
-        for cand in candidates:
-            try:
-                full = (ws_res / cand).resolve()
-            except OSError:
-                continue
-            if full.is_relative_to(ws_res) and full.is_file():
-                rel = full.relative_to(ws_res).as_posix()
-                if rel not in seen:
-                    seen.add(rel)
-                    found.append(rel)
-                return
+        for base in (ws_res, ws_res / "src"):
+            pkg_dir = base / mod_rel
+            if (pkg_dir / "__init__.py").is_file():
+                pkg_candidates = (pkg_dir / "__main__.py", pkg_dir / "__init__.py")
+            else:
+                pkg_candidates = (
+                    base / mod_rel.with_suffix(".py"),
+                    pkg_dir / "__main__.py",
+                )
+            for cand in pkg_candidates:
+                try:
+                    full = cand.resolve()
+                except OSError:
+                    continue
+                if full.is_relative_to(ws_res) and full.is_file():
+                    rel = full.relative_to(ws_res).as_posix()
+                    if rel not in seen:
+                        seen.add(rel)
+                        found.append(rel)
+                    return
 
     _shell_long_arg_opts = {"--rcfile", "--init-file"}
     i = 0
@@ -756,30 +826,24 @@ def _extract_source_files(cmd: list[str], ws: Path) -> list[str]:
                 k = 0
                 while k < len(inner_tokens):
                     inner = inner_tokens[k]
-                    if (
-                        inner == "-m"
-                        and k > 0
-                        and k + 1 < len(inner_tokens)
-                        and _PYTHON_EXE_RE.match(Path(inner_tokens[k - 1].strip("'\"")).name)
-                    ):
-                        _add_module_token(inner_tokens[k + 1])
-                        k += 2
-                        continue
+                    if _PYTHON_EXE_RE.match(Path(inner.strip("'\"")).name):
+                        mod_name, next_k = _scan_python_module_invocation(inner_tokens, k)
+                        if mod_name is not None:
+                            _add_module_token(mod_name)
+                            k = next_k
+                            continue
                     _add_py_token(inner, require_existing_for_shell=True)
                     k += 1
                 i = j + 1
                 continue
             i = max(i + 1, j)
             continue
-        if (
-            tok == "-m"
-            and i > 0
-            and i + 1 < len(cmd)
-            and _PYTHON_EXE_RE.match(Path(cmd[i - 1].strip("'\"")).name)
-        ):
-            _add_module_token(cmd[i + 1])
-            i += 2
-            continue
+        if _PYTHON_EXE_RE.match(Path(tok.strip("'\"")).name):
+            mod_name, next_i = _scan_python_module_invocation(cmd, i)
+            if mod_name is not None:
+                _add_module_token(mod_name)
+                i = next_i
+                continue
         _add_py_token(tok)
         i += 1
     return found
@@ -1489,11 +1553,19 @@ def run_tracked(
 
     proc: subprocess.Popen[bytes] | None = None
     interrupted: int | None = None
+    interrupted_at: float | None = None
+    if not math.isfinite(cancel_grace_seconds) or cancel_grace_seconds < 0:
+        raise ValueError(
+            f"cancel_grace_seconds must be finite and non-negative, got {cancel_grace_seconds!r}"
+        )
+    grace_s = max(0.05, float(cancel_grace_seconds))
 
     def _forward_signal(signum: int, _frame: Any) -> None:
-        nonlocal interrupted
+        nonlocal interrupted, interrupted_at
         interrupted = signum
-        if proc is not None:
+        if interrupted_at is None:
+            interrupted_at = time.monotonic()
+        if proc is not None and proc.poll() is None:
             if os.name == "posix":
                 with contextlib.suppress(OSError):
                     os.killpg(proc.pid, signum)
@@ -1569,6 +1641,8 @@ def run_tracked(
             env["PATH"] = os.pathsep.join([str(venv_bin), *path_parts])
 
         rc = 1
+        escalated = False
+        group_torn_down = False
         try:
             if interrupted is not None:
                 rc = -interrupted
@@ -1597,40 +1671,74 @@ def run_tracked(
                 t_err.start()
                 t_hb.start()
 
-                escalate_at: float | None = None
-                escalated = False
-                grace_s = max(0.05, float(cancel_grace_seconds))
                 while True:
+                    wait_slice = 0.2
+                    if interrupted is not None and not escalated:
+                        base_t = interrupted_at if interrupted_at is not None else time.monotonic()
+                        remaining = (base_t + grace_s) - time.monotonic()
+                        if remaining <= 0:
+                            if os.name == "posix":
+                                with contextlib.suppress(OSError):
+                                    os.killpg(proc.pid, signal.SIGKILL)
+                            else:
+                                with contextlib.suppress(OSError):
+                                    proc.kill()
+                            escalated = True
+                        else:
+                            wait_slice = min(0.2, max(0.01, remaining))
                     try:
-                        rc = proc.wait(timeout=0.2)
+                        rc = proc.wait(timeout=wait_slice)
                         break
                     except subprocess.TimeoutExpired:
-                        if interrupted is not None:
-                            if escalate_at is None:
-                                escalate_at = time.monotonic() + grace_s
-                            elif not escalated and time.monotonic() >= escalate_at:
-                                if os.name == "posix":
-                                    with contextlib.suppress(OSError):
-                                        os.killpg(proc.pid, signal.SIGKILL)
-                                else:
-                                    with contextlib.suppress(OSError):
-                                        proc.kill()
-                                escalated = True
-                if escalated and interrupted is not None and rc == -signal.SIGKILL:
+                        continue
+                if (
+                    escalated
+                    and interrupted is not None
+                    and os.name == "posix"
+                    and hasattr(signal, "SIGKILL")
+                    and rc == -signal.SIGKILL
+                ):
                     rc = -interrupted
+                if os.name == "posix" and not escalated and (interrupted is not None or rc < 0):
+                    rem_grace = (
+                        max(0.05, (interrupted_at + grace_s) - time.monotonic())
+                        if interrupted_at is not None
+                        else min(1.0, grace_s)
+                    )
+                    _terminate_process_group(proc.pid, grace_seconds=min(1.0, rem_grace))
+                    group_torn_down = True
                 stop_heartbeat.set()
                 t_out.join(timeout=2.0)
                 t_err.join(timeout=2.0)
                 t_hb.join(timeout=1.0)
         finally:
             stop_heartbeat.set()
-            if proc is not None and os.name == "posix" and (
-                interrupted is not None or rc < 0 or proc.poll() is None
-            ):
-                _terminate_process_group(
-                    proc.pid,
-                    grace_seconds=min(1.0, max(0.05, float(cancel_grace_seconds))),
-                )
+            if proc is not None:
+                if proc.poll() is None:
+                    if os.name == "posix":
+                        with contextlib.suppress(OSError):
+                            os.killpg(proc.pid, signal.SIGTERM)
+                        try:
+                            proc.wait(timeout=min(1.0, grace_s))
+                        except subprocess.TimeoutExpired:
+                            with contextlib.suppress(OSError):
+                                os.killpg(proc.pid, signal.SIGKILL)
+                            with contextlib.suppress(subprocess.TimeoutExpired):
+                                proc.wait(timeout=2.0)
+                    else:
+                        with contextlib.suppress(OSError):
+                            proc.kill()
+                        with contextlib.suppress(subprocess.TimeoutExpired):
+                            proc.wait(timeout=2.0)
+                    group_torn_down = True
+                elif os.name == "posix" and not escalated and not group_torn_down and (
+                    interrupted is not None or rc < 0
+                ):
+                    _terminate_process_group(proc.pid, grace_seconds=min(1.0, grace_s))
+                for stream in (proc.stdout, proc.stderr):
+                    if stream is not None:
+                        with contextlib.suppress(OSError):
+                            stream.close()
             cancel_sigs = {signal.SIGINT, signal.SIGTERM}
             was_cancelled = (interrupted in cancel_sigs) or (rc in (-signal.SIGINT, -signal.SIGTERM))
             with state_lock:

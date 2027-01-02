@@ -894,17 +894,31 @@ def test_track_run_sigterm_escalates_and_kills_grandchild_workers(tmp_path: Path
     )
     gc_pid: int | None = None
     try:
+        import selectors
+
         assert wrapper.stdout is not None
         saw_ready = False
-        for _ in range(80):
-            line = wrapper.stdout.readline()
-            if "STUBBORN_READY" in line:
-                saw_ready = True
-                break
-        assert saw_ready
+        ready_deadline = time.monotonic() + 15.0
+        with selectors.DefaultSelector() as sel:
+            sel.register(wrapper.stdout, selectors.EVENT_READ)
+            while time.monotonic() < ready_deadline:
+                events = sel.select(timeout=0.1)
+                if not events:
+                    if wrapper.poll() is not None:
+                        break
+                    continue
+                line = wrapper.stdout.readline()
+                if not line:
+                    break
+                if "STUBBORN_READY" in line:
+                    saw_ready = True
+                    break
+        if not saw_ready:
+            err_tail = wrapper.stderr.read() if wrapper.stderr is not None else ""
+            pytest.fail(f"wrapper did not print STUBBORN_READY (stderr={err_tail!r})")
         gc_pid = int(gc_pid_file.read_text(encoding="utf-8").strip())
         wrapper.send_signal(signal.SIGTERM)
-        rc = wrapper.wait(timeout=5.0)
+        rc = wrapper.wait(timeout=15.0)
         assert rc == 128 + signal.SIGTERM
 
         card = LemmataRunStore(tmp_path).get_run("run-stubborn")
@@ -924,24 +938,43 @@ def test_track_run_sigterm_escalates_and_kills_grandchild_workers(tmp_path: Path
     finally:
         if wrapper.poll() is None:
             wrapper.kill()
-            wrapper.wait(timeout=5.0)
+            wrapper.wait(timeout=15.0)
         if gc_pid is not None:
             import contextlib
 
             with contextlib.suppress(ProcessLookupError, PermissionError, OSError):
                 os.kill(gc_pid, signal.SIGKILL)
 
+    with pytest.raises(ValueError, match="cancel_grace_seconds"):
+        track_run_mod.run_tracked(
+            "run-bad-grace",
+            [sys.executable, "-c", "pass"],
+            workspace=tmp_path,
+            cancel_grace_seconds=float("inf"),
+        )
+
 
 @pytest.mark.unit
 def test_track_run_extract_source_files_python_dash_m(tmp_path: Path) -> None:
     (tmp_path / "pkg").mkdir()
+    (tmp_path / "pkg" / "__init__.py").write_text("", encoding="utf-8")
     (tmp_path / "pkg" / "worker.py").write_text("print('w')\n", encoding="utf-8")
     (tmp_path / "pkg" / "__main__.py").write_text("print('m')\n", encoding="utf-8")
+    (tmp_path / "pkg.py").write_text("print('shadowed')\n", encoding="utf-8")
     (tmp_path / "src" / "srcmod").mkdir(parents=True)
     (tmp_path / "src" / "srcmod" / "run.py").write_text("print('s')\n", encoding="utf-8")
 
     assert track_run_mod._extract_source_files(
         ["python3", "-m", "pkg.worker", "--n", "10"], tmp_path
+    ) == ["pkg/worker.py"]
+    assert track_run_mod._extract_source_files(
+        ["python3", "-u", "-W", "ignore", "-m", "pkg.worker", "--n", "10"], tmp_path
+    ) == ["pkg/worker.py"]
+    assert track_run_mod._extract_source_files(
+        ["python3", "-mpkg.worker"], tmp_path
+    ) == ["pkg/worker.py"]
+    assert track_run_mod._extract_source_files(
+        ["python3", "-um", "pkg.worker"], tmp_path
     ) == ["pkg/worker.py"]
     assert track_run_mod._extract_source_files(
         [sys.executable, "-m", "pkg"], tmp_path
@@ -950,7 +983,7 @@ def test_track_run_extract_source_files_python_dash_m(tmp_path: Path) -> None:
         ["python3", "-m", "srcmod.run"], tmp_path
     ) == ["src/srcmod/run.py"]
     assert track_run_mod._extract_source_files(
-        ["bash", "-c", "python3 -m pkg.worker --n 10"], tmp_path
+        ["bash", "-c", "python3 -u -O -m pkg.worker --n 10"], tmp_path
     ) == ["pkg/worker.py"]
     assert track_run_mod._extract_source_files(["pytest", "-m", "unit"], tmp_path) == []
 

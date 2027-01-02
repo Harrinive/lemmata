@@ -400,6 +400,18 @@ def install_antigravity_plugin(
         shutil.copy2(src_agy_hooks, plugin_root / "agy_hooks.py")
         hooks_cfg = {
             "lemmata-lifecycle": {
+                "PreToolUse": [
+                    {
+                        "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content|run_command|bash|Bash",
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "python3 ./agy_hooks.py pre-tool",
+                                "timeout": 10,
+                            }
+                        ],
+                    }
+                ],
                 "PostToolUse": [
                     {
                         "matcher": "write_file|edit_file|write_to_file|replace_file_content|multi_replace_file_content",
@@ -414,9 +426,13 @@ def install_antigravity_plugin(
                 ],
                 "PreInvocation": [
                     {
-                        "type": "command",
-                        "command": "python3 ./agy_hooks.py pre-invocation",
-                        "timeout": 10,
+                        "hooks": [
+                            {
+                                "type": "command",
+                                "command": "python3 ./agy_hooks.py pre-invocation",
+                                "timeout": 10,
+                            }
+                        ],
                     }
                 ],
             }

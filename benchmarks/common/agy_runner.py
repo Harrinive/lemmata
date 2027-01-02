@@ -7,7 +7,6 @@ import os
 import selectors
 import signal
 import subprocess
-import threading
 import time
 from collections.abc import Mapping, Sequence
 from contextlib import suppress
@@ -225,7 +224,6 @@ def run_agy(
     stdout_fh = None
     stderr_fh = None
     proc: subprocess.Popen[bytes] | None = None
-    stdin_thread: threading.Thread | None = None
 
     try:
         if stdout_path is not None:
@@ -245,20 +243,6 @@ def run_agy(
             start_new_session=True,
         )
 
-        if prompt_via_stdin and proc.stdin is not None:
-            stdin_pipe = proc.stdin
-            payload_bytes = encode_agy_stream_prompt(prompt)
-
-            def _feed_stdin() -> None:
-                with suppress(BrokenPipeError, OSError, ValueError):
-                    stdin_pipe.write(payload_bytes)
-                    stdin_pipe.flush()
-                with suppress(BrokenPipeError, OSError, ValueError):
-                    stdin_pipe.close()
-
-            stdin_thread = threading.Thread(target=_feed_stdin, daemon=True)
-            stdin_thread.start()
-
         with selectors.DefaultSelector() as selector:
             assert proc.stdout is not None and proc.stderr is not None
             os.set_blocking(proc.stdout.fileno(), False)
@@ -266,13 +250,40 @@ def run_agy(
             selector.register(proc.stdout, selectors.EVENT_READ, "stdout")
             selector.register(proc.stderr, selectors.EVENT_READ, "stderr")
 
+            stdin_mv: memoryview | None = None
+            stdin_offset = 0
+            if prompt_via_stdin and proc.stdin is not None:
+                stdin_mv = memoryview(encode_agy_stream_prompt(prompt))
+                os.set_blocking(proc.stdin.fileno(), False)
+                selector.register(proc.stdin, selectors.EVENT_WRITE, "stdin")
+
             while selector.get_map() or proc.poll() is None:
                 remaining = t0 + outer_timeout - time.monotonic()
                 if remaining <= 0:
                     timed_out = True
                     break
                 for key, _ in selector.select(min(remaining, 0.1)):
-                    chunk = os.read(key.fd, 65536)
+                    if key.data == "stdin":
+                        assert stdin_mv is not None and proc.stdin is not None
+                        try:
+                            written = os.write(key.fd, stdin_mv[stdin_offset:])
+                        except BlockingIOError:
+                            continue
+                        except (BrokenPipeError, OSError):
+                            selector.unregister(key.fileobj)
+                            with suppress(OSError, ValueError):
+                                proc.stdin.close()
+                            continue
+                        stdin_offset += written
+                        if stdin_offset >= len(stdin_mv):
+                            selector.unregister(key.fileobj)
+                            with suppress(OSError, ValueError):
+                                proc.stdin.close()
+                        continue
+                    try:
+                        chunk = os.read(key.fd, 65536)
+                    except BlockingIOError:
+                        continue
                     if not chunk:
                         selector.unregister(key.fileobj)
                         continue
@@ -292,18 +303,15 @@ def run_agy(
                 with suppress(OSError):
                     fh.close()
         if proc is not None:
-            if proc.stdin is not None:
-                with suppress(OSError, ValueError):
-                    proc.stdin.close()
-            if stdin_thread is not None:
-                stdin_thread.join(timeout=1.0)
-            with suppress(ProcessLookupError, PermissionError, OSError):
-                os.killpg(proc.pid, signal.SIGKILL)
-            with suppress(subprocess.TimeoutExpired):
-                proc.wait(timeout=2.0)
-            for stream in (proc.stdout, proc.stderr):
+            if proc.poll() is None:
+                with suppress(ProcessLookupError, PermissionError, OSError):
+                    os.killpg(proc.pid, signal.SIGKILL)
+                with suppress(subprocess.TimeoutExpired):
+                    proc.wait(timeout=2.0)
+            for stream in (proc.stdin, proc.stdout, proc.stderr):
                 if stream is not None:
-                    stream.close()
+                    with suppress(OSError, ValueError):
+                        stream.close()
 
     wall_s = round(time.monotonic() - t0, 3)
     stdout_text = stdout_buf.decode("utf-8", errors="ignore")
