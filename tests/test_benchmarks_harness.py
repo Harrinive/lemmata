@@ -691,3 +691,85 @@ def test_openphysics_adapter_honors_check_timeout_above_600s(
     task_clamped = adapter.load_tasks(dataset_dir, ["long-check"])[0]
     adapter.grade(task_clamped, sandbox, dataset_dir)
     assert seen_timeouts == [1800.0, 600.0, 3600.0]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("stdout_result", "stderr_line", "child_rc", "expect_timed_out", "expect_rc"),
+    [
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            'AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}\n',
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            'AGY_ERROR: {"reason": "print_timeout"}\n',
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            "[agy] print timeout after 10s; stopping stream\n",
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "finished_reason": "print_timeout", "response": "partial"},
+            "",
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "ERROR", "response": ""},
+            "DEADLINE_EXCEEDED\n",
+            3,
+            True,
+            3,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            "warn: upstream RPC returned DEADLINE_EXCEEDED, retried ok\n",
+            0,
+            False,
+            0,
+        ),
+    ],
+)
+def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stdout_result: dict[str, Any],
+    stderr_line: str,
+    child_rc: int,
+    expect_timed_out: bool,
+    expect_rc: int,
+) -> None:
+    import benchmarks.common.agy_runner as agy_runner_mod
+
+    stdout_line = json.dumps({"event": "result", "result": stdout_result}) + "\n"
+    script = tmp_path / "fake_agy.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdin.read()\n"
+        f"sys.stdout.write({stdout_line!r})\n"
+        "sys.stdout.flush()\n"
+        f"sys.stderr.write({stderr_line!r})\n"
+        "sys.stderr.flush()\n"
+        f"raise SystemExit({child_rc})\n",
+        encoding="utf-8",
+    )
+    orig_popen = subprocess.Popen
+
+    def _fake_popen(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        return orig_popen([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(agy_runner_mod.subprocess, "Popen", _fake_popen)
+    res = agy_runner_mod.run_agy("hello", cwd=tmp_path, timeout_s=10.0)
+    assert res.timed_out is expect_timed_out
+    assert res.exit_code == expect_rc

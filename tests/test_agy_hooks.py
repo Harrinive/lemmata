@@ -766,5 +766,27 @@ def test_agy_hooks_pre_tool_guards_contracts_and_scientific_binaries(
         include_mcp_config=False,
     )
     hooks_cfg = json.loads((plugin_root / "hooks.json").read_text(encoding="utf-8"))
-    assert "PreToolUse" in hooks_cfg["lemmata-lifecycle"]
-    assert "pre-tool" in hooks_cfg["lemmata-lifecycle"]["PreToolUse"][0]["hooks"][0]["command"]
+    lifecycle = hooks_cfg["lemmata-lifecycle"]
+    assert "PreToolUse" in lifecycle
+    assert "matcher" in lifecycle["PreToolUse"][0] and "hooks" in lifecycle["PreToolUse"][0]
+    assert "pre-tool" in lifecycle["PreToolUse"][0]["hooks"][0]["command"]
+    assert "PostToolUse" in lifecycle
+    assert "matcher" in lifecycle["PostToolUse"][0] and "hooks" in lifecycle["PostToolUse"][0]
+    # PreInvocation is flat per Antigravity hooks.json schema (no `hooks` wrapper).
+    assert "PreInvocation" in lifecycle
+    assert len(lifecycle["PreInvocation"]) == 1
+    assert "command" in lifecycle["PreInvocation"][0]
+    assert "hooks" not in lifecycle["PreInvocation"][0]
+    assert "pre-invocation" in lifecycle["PreInvocation"][0]["command"]
+    # Keep agy_hooks.py compatible with Ubuntu 20.04 system python3 (3.8).
+    import ast
+
+    hooks_src = (REPO_ROOT / "plugins" / "lemmata" / "agy_hooks.py").read_text(encoding="utf-8")
+    tree = ast.parse(hooks_src, feature_version=(3, 8))
+    forbidden_py39_attrs = {"is_relative_to", "removeprefix", "removesuffix"}
+    bad_attrs = [
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr in forbidden_py39_attrs
+    ]
+    assert bad_attrs == []
