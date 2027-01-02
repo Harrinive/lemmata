@@ -651,3 +651,83 @@ def test_cli_version_note_and_backtrack_commands(tmp_path: Path) -> None:
     )
     assert bt4.exit_code == 0, bt4.output
     assert json.loads(bt4.stdout)["id"] == "BT-004"
+
+
+@pytest.mark.unit
+def test_backtrack_cli_accepts_reconsider_alias_and_flexible_regime(tmp_path: Path) -> None:
+    from lemmata_core import load_backtracks
+
+    ws = tmp_path / "bt_flex"
+    runner = CliRunner()
+    init_res = runner.invoke(app, ["init", str(ws)])
+    assert init_res.exit_code == 0, init_res.output
+
+    cases = [
+        (
+            "Explicit integrator diverges",
+            "Step size exceeds stability bound.",
+            "unrelaxed coarse grid",
+            "When cutoff > 100",
+            {"description": "unrelaxed coarse grid"},
+        ),
+        (
+            "Coarse frequency sweep misses resonance",
+            "Grid spacing exceeds linewidth.",
+            'N=64, dt=0.05; adaptive=true, method="rk4", huge=1e999',
+            "",
+            {"N": 64, "dt": 0.05, "adaptive": True, "method": "rk4", "huge": "1e999"},
+        ),
+        (
+            "Low cutoff under-resolves tail",
+            "Truncation error exceeds tolerance.",
+            "cutoff <= 100",
+            "",
+            {"description": "cutoff <= 100"},
+        ),
+        (
+            "Equality and prose with equals stay descriptions",
+            "Non-assignment expressions must not split into bogus keys.",
+            "coarse grid with N=64",
+            "",
+            {"description": "coarse grid with N=64"},
+        ),
+        (
+            "Double equals stays description",
+            "Comparison operator must not split.",
+            "a == 1",
+            "",
+            {"description": "a == 1"},
+        ),
+        (
+            "JSON array falls back to description",
+            "Non-object JSON wraps as description.",
+            "[1, 2]",
+            "",
+            {"description": "[1, 2]"},
+        ),
+    ]
+
+    for title, reason, regime_arg, reconsider_arg, _ in cases:
+        args = [
+            "backtrack",
+            "--title",
+            title,
+            "--reason",
+            reason,
+            "--regime",
+            regime_arg,
+            "-w",
+            str(ws),
+            "--no-curate",
+            "--json",
+        ]
+        if reconsider_arg:
+            args.extend(["--reconsider-when", reconsider_arg])
+        res = runner.invoke(app, args)
+        assert res.exit_code == 0, res.output
+
+    entries = load_backtracks(ws / "lemmata" / "BACKTRACKS.md")
+    assert len(entries) == len(cases)
+    assert entries[0].reconsider_when == "When cutoff > 100"
+    for entry, (_, _, _, _, expected_regime) in zip(entries, cases, strict=True):
+        assert entry.regime == expected_regime

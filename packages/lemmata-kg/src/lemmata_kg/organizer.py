@@ -312,8 +312,9 @@ _DEPENDENCY_CYCLE_EDGE_KINDS = frozenset(
     {EdgeKind.DEPENDS_ON, EdgeKind.DERIVED_FROM, EdgeKind.ASSUMES}
 )
 _FORWARD_CAUSAL_EDGE_KINDS = frozenset(
-    {EdgeKind.SUPPORTS, EdgeKind.REFUTES, EdgeKind.SUPERSEDES}
+    {EdgeKind.SUPPORTS, EdgeKind.REFUTES}
 )
+_CAUSAL_BACKWARD_EDGE_KINDS = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.SUPERSEDES}
 # Section arrows follow the Knowledge Map's prerequisite-to-dependent orientation.
 _SECTION_BACKWARD_EDGE_KINDS = _DEPENDENCY_CYCLE_EDGE_KINDS | {
     EdgeKind.VALID_IN,
@@ -1769,18 +1770,12 @@ def _find_causal_cycle_nodes(
     node_ids: set[str],
     edges: list[KnowledgeEdge],
 ) -> list[str]:
-    """Return sorted IDs in any cycle under unified causal flow.
-
-    Causal flow directs prerequisite edges (`depends_on`, `derived_from`, `assumes`) from
-    prerequisite to dependent (`target -> source`), unified with evidence/lineage edges
-    (`supports`, `refutes`, `supersedes`) directed `source -> target`.
-    """
     adj: dict[str, list[str]] = {nid: [] for nid in node_ids}
     self_loops: set[str] = set()
     for edge in edges:
         if edge.source not in node_ids or edge.target not in node_ids:
             continue
-        if edge.kind in _DEPENDENCY_CYCLE_EDGE_KINDS:
+        if edge.kind in _CAUSAL_BACKWARD_EDGE_KINDS:
             u, v = edge.target, edge.source
         elif edge.kind in _FORWARD_CAUSAL_EDGE_KINDS:
             u, v = edge.source, edge.target
@@ -1854,11 +1849,12 @@ def derive_core_order(
 ) -> list[str]:
     """Deterministically order `priority == core` claims by topological sort along causal edges.
 
-    Causal flow directs prerequisite edges (`depends_on`, `derived_from`, `assumes`, `valid_in`)
-    from prerequisite to dependent (`target -> source`) and forward causal edges
-    (`supports`, `refutes`, `supersedes`) from `source -> target`. Paths through non-core,
-    non-question nodes induce precedence between core claims, and any cycles among core nodes
-    are broken deterministically by `(in_degree, kind_rank, id)`.
+    Causal flow directs prerequisite and supersession edges (`depends_on`, `derived_from`,
+    `assumes`, `valid_in`, `supersedes`) from prerequisite/old to dependent/new
+    (`target -> source`) and forward evidence edges (`supports`, `refutes`) from
+    `source -> target`. Paths through non-core, non-question nodes induce precedence between
+    core claims, and any cycles among core nodes are broken deterministically by
+    `(in_degree, kind_rank, id)`.
     """
     nodes_by_id = {n.id: n for n in nodes}
     core_ids = [n.id for n in nodes if n.priority == ClaimPriority.CORE]
@@ -1867,7 +1863,7 @@ def derive_core_order(
     core_set = set(core_ids)
 
     causal_adj: dict[str, set[str]] = defaultdict(set)
-    causal_prereq_kinds = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.VALID_IN}
+    causal_prereq_kinds = _DEPENDENCY_CYCLE_EDGE_KINDS | {EdgeKind.VALID_IN, EdgeKind.SUPERSEDES}
     for edge in edges:
         if edge.source not in nodes_by_id or edge.target not in nodes_by_id:
             continue
@@ -2952,7 +2948,7 @@ def analyze_knowledge_graph(
         issues.append(f"Dependency cycle detected among: {', '.join(cycle_nodes)}.")
     if causal_cycle_ids and (set(causal_cycle_ids) - set(cycle_nodes)):
         issues.append(
-            "Mixed causal cycle detected across dependency/support/refutation flow among: "
+            "Mixed causal cycle detected across dependency/support/refutation/supersession flow among: "
             f"{', '.join(causal_cycle_ids)}."
         )
     if section_cycle_labels:
