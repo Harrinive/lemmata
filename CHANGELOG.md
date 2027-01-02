@@ -5,6 +5,24 @@ See [ROADMAP.md](ROADMAP.md) for validation scope, maturity gates, and planned m
 
 ## [Unreleased]
 
+### Added
+- **Native Antigravity plugin, lifecycle hooks, and `agy_cli` curation backend (`lemmata-cli`, `lemmata-core`, `lemmata-kg`, `plugins/lemmata`).**
+  - Added automatic Antigravity plugin installation via `lemmata mcp-install` (`install_antigravity_plugin`) bundling `lemmata-mcp`, `physics_context.md`, skills, and `plugins/lemmata/agy_hooks.py` (`PreToolUse` binary/contract guards, `PostToolUse` Lab-Note curation triggers, and `PreInvocation` cold-start briefings and milestone checkpoints), alongside native `agy_cli` backend support for `lemmata curate` and `lemmata polish-figures` (`#7`, `#8`, `#9`, `#10`).
+- **Lab Note and backtrack CLI commands (`lemmata-cli`, `lemmata-core`).**
+  - Added `lemmata note` and `lemmata backtrack` CLI commands for structured Lab Note creation under `lemmata/notes/` and negative-result logging in `lemmata/BACKTRACKS.md` with flexible `--regime` parsing and optional milestone curation (`#8`, `#12`).
+- **Three-medium presentation craft, enriched Curator inputs, and conservative Layer-1 prose checks (`lemmata-kg`, `lemmata-core`, `lemmata-verify`, `docs`).**
+  - Locked [ADR 0010](docs/decisions/0010-three-medium-presentation-and-definition-closure.md), added the canonical standalone presentation playbook (`packages/lemmata-kg/src/lemmata_kg/prompts/presentation_craft.md`), enriched Curator Stage-B context with existing claim edges, compact conventions, and structural warnings, and added conservative Layer-1 checks for inline number-walls, undefined non-standard acronyms, and verbatim caption duplication (`#13`).
+
+### Changed
+- **Documentation and visual asset refresh (`README.md`, `docs/`, `vscode-extension/README.md`, `scripts/capture_doc_screenshots.py`).**
+  - Added the figure-led **How Lemmata works** section and dark/light diagrams (`docs/assets/how-lemmata-works-*.png`), refreshed Workbench screenshots and diagrams for `Draft` status, Lab Note inspector links, and Plots-first Compute & Data with claim deep links, and synchronized CLI (`24` commands), host-parity, ADR (`0001`–`0010`), and workflow documentation.
+- **CI parallelization (`.github/workflows/ci.yml`).**
+  - Parallelized pytest runs with `pytest-xdist`, cached Playwright browsers, and ran UI evaluation fixtures concurrently.
+
+### Fixed
+- **Curator, run tracker, figure polish, and verification hardening (`lemmata-kg`, `lemmata-runs`, `lemmata-verify`, `lemmata-core`, `lemmata-cli`).**
+  - Hardened Curator schema resilience, watermarks, async worker logs, `supersedes` direction (`new -> old`), preserved `refuted` status, provenance backfilling, `lemmata track` process-group teardown and signal forwarding, `plot_lint` gating, LaTeX normalization, and literature grounding (`#8`, `#9`, `#10`, `#11`, `#12`, `#13`).
+
 ## [0.9.0] - 2026-12-31
 
 ### Added

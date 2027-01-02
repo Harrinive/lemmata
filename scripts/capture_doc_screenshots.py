@@ -355,7 +355,7 @@ class DiagramSpec:
     """Declarative specification for one demonstrative documentation diagram."""
 
     filename: str
-    kind: Literal["hero", "guardrails"]
+    kind: Literal["hero", "how_it_works", "guardrails"]
     theme: Literal["dark", "light"]
     viewport_height: int
     viewport_width: int = 1160
@@ -426,7 +426,7 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="dark",
         subview="heatmap",
         viewport_width=1020,
-        viewport_height=410,
+        viewport_height=456,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -435,7 +435,7 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         theme="light",
         subview="heatmap",
         viewport_width=1020,
-        viewport_height=410,
+        viewport_height=456,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -447,7 +447,7 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         data_dataset="psi_t1",
         complex_mode="Re",
         viewport_width=940,
-        viewport_height=684,
+        viewport_height=724,
         scale_factor=2,
     ),
     ScreenshotSpec(
@@ -459,7 +459,7 @@ SCREENSHOT_SPECS: tuple[ScreenshotSpec, ...] = (
         data_dataset="psi_t1",
         complex_mode="Re",
         viewport_width=940,
-        viewport_height=684,
+        viewport_height=724,
         scale_factor=2,
     ),
 )
@@ -479,6 +479,22 @@ DIAGRAM_SPECS: tuple[DiagramSpec, ...] = (
         theme="light",
         viewport_width=1160,
         viewport_height=600,
+        scale_factor=2,
+    ),
+    DiagramSpec(
+        filename="how-lemmata-works-dark.png",
+        kind="how_it_works",
+        theme="dark",
+        viewport_width=1160,
+        viewport_height=360,
+        scale_factor=2,
+    ),
+    DiagramSpec(
+        filename="how-lemmata-works-light.png",
+        kind="how_it_works",
+        theme="light",
+        viewport_width=1160,
+        viewport_height=360,
         scale_factor=2,
     ),
     DiagramSpec(
@@ -1172,6 +1188,22 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
         ),
     )
 
+    notes_dir = root / "lemmata" / "notes"
+    notes_dir.mkdir(parents=True, exist_ok=True)
+    lab_note_path = notes_dir / "quartic_spectrum.md"
+    lab_note_path.write_text(
+        "# Quartic Oscillator Spectrum and Fock Convergence\n\n"
+        "## Setup\n\n"
+        "Exact Galerkin diagonalization of $H = \\hat{a}^\\dagger \\hat{a} + \\tfrac{1}{2} + \\lambda \\hat{x}^4$ "
+        "in oscillator units ($\\hbar = m = \\omega = 1$) across $\\lambda \\in [0, 1.0]$ and "
+        "$N_{\\mathrm{cut}} \\in \\{10, 20, 40, 80\\}$.\n\n"
+        "## Findings\n\n"
+        f"- Ground-state truncation error drops below ${max_err_40:.2e}$ by $N_{{\\mathrm{{cut}}}} = 40$.\n"
+        f"- At $\\lambda = 0.5$, exact $E_0 = {pt_050.e0:.6f}$ and $\\Delta E_{{01}} = {pt_050.gap_01:.6f}$, "
+        f"deviating by ${pert_err_050_pct:.2f}\\%$ from first-order perturbation theory.\n",
+        encoding="utf-8",
+    )
+
     kg = KnowledgeGraphEngine(root)
     claims: list[ClaimNode] = [
         ClaimNode(
@@ -1299,6 +1331,11 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
             regime={"coupling": [0.2, 1.0], "fock_cutoff": 80},
             artifacts=[
                 ArtifactRef(
+                    file="lemmata/notes/quartic_spectrum.md",
+                    role="lab_note",
+                    label="Quartic spectrum Lab Note",
+                ),
+                ArtifactRef(
                     file="runs/anharmonic_spectrum.png",
                     role="figure",
                     label="Exact vs perturbative spectrum",
@@ -1337,7 +1374,7 @@ def build_anharmonic_workspace(target_dir: Path) -> dict[str, Any]:
                 "$E_0(\\lambda) \\approx c_0 \\lambda^{1/3}$ at large coupling. Quantify the Fock "
                 "dimension $N_{\\mathrm{cut}}$ required to verify $c_0 \\approx 0.66799$ within $1\\%$ for $\\lambda \\ge 10$."
             ),
-            status=EpistemicStatus.WORKING,
+            status=EpistemicStatus.DRAFT,
             priority=ClaimPriority.SUPPORTING,
             priority_rationale="Next strong-coupling asymptotic benchmark extending the current sweep.",
             regime={"coupling": {"min": 10.0}},
@@ -2528,8 +2565,8 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
       <div class="phead">
         <span class="pnum">2</span>
         <div>
-          <div class="ptitle" data-no-clip>Math, Plots &amp; Code</div>
-          <div class="psub" data-no-clip>Bind equations, plots, TeX, and code to claims.</div>
+          <div class="ptitle" data-no-clip>Math, Plots &amp; Notes</div>
+          <div class="psub" data-no-clip>Bind equations, plots, Lab Notes, and code to claims.</div>
         </div>
       </div>
       <div class="stage">
@@ -2545,10 +2582,10 @@ def _render_hero_showcase_html(spec: DiagramSpec) -> str:
             </div>
             <div class="p2-prov-row">
               <div class="p2-prov mono" data-no-clip>
-                <span class="p2-prov-tag">Code</span><span>solver.py:12-28</span>
+                <span class="p2-prov-tag">Note</span><span>notes.md</span>
               </div>
               <div class="p2-prov mono" data-no-clip>
-                <span class="p2-prov-tag">TeX</span><span>spectrum.tex</span>
+                <span class="p2-prov-tag">Code</span><span>solver.py:12-28</span>
               </div>
             </div>
           </div>
@@ -3166,7 +3203,7 @@ sup {{ font-size: 0.72em; line-height: 0; vertical-align: baseline; position: re
               <span class="gl-outcome-s" data-no-clip>Files back up claim</span>
             </div>
             <div class="gl-outcome gl-outcome-warn" data-diagram-card="outcome-draft">
-              <span class="gl-outcome-t" data-no-clip>Working draft / Proposed Change</span>
+              <span class="gl-outcome-t" data-no-clip>Draft claim / Proposed Change</span>
               <span class="gl-outcome-s" data-no-clip>Missing checks or protected note</span>
             </div>
           </div>
@@ -3199,8 +3236,338 @@ sup {{ font-size: 0.72em; line-height: 0; vertical-align: baseline; position: re
         </div>
         <div class="gl-chip" data-diagram-card="rail-ownership">
           <span class="gl-chip-top" data-no-clip><span class="gl-dot gl-dot-a"></span>Human ownership</span>
-          <span class="gl-chip-sub" data-no-clip>Working direct · Proposed Change</span>
+          <span class="gl-chip-sub" data-no-clip>Draft direct · Proposed Change</span>
         </div>
+      </div>
+    </footer>
+  </div>
+</body>
+</html>
+"""
+
+
+def _render_how_it_works_html(spec: DiagramSpec, tokens_css: str) -> str:
+    t = _hero_theme_vars(spec.theme)
+    arrow_active = _svg_arrow_right(26, "--edge-active")
+    arrow_quiet = _svg_arrow_right(26, "--edge-quiet")
+    return f"""<!doctype html>
+<html lang="en" data-theme="{spec.theme}">
+<head>
+<meta charset="utf-8" />
+<title>How Lemmata works</title>
+<style>
+{tokens_css}
+*, *::before, *::after {{ box-sizing: border-box; margin: 0; padding: 0; }}
+html, body {{
+  width: {spec.viewport_width}px;
+  height: {spec.viewport_height}px;
+  overflow: hidden;
+  background: {t['outer_bg']};
+  color: {t['fg']};
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", system-ui, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}}
+.mono {{ font-family: ui-monospace, "SF Mono", "JetBrains Mono", Menlo, monospace; font-variant-numeric: tabular-nums; }}
+.hw-canvas {{
+  width: 100%;
+  height: 100%;
+  padding: 16px 20px 15px;
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}}
+.hw-header {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex: none;
+  padding: 0 2px;
+}}
+.hw-header-left {{ display: flex; align-items: baseline; gap: 10px; min-width: 0; }}
+.hw-title {{
+  font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+  font-size: 19px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.hw-div {{ color: {t['surface_border']}; }}
+.hw-sub {{ font-size: 13px; color: {t['fg_muted']}; white-space: nowrap; }}
+.hw-header-tag {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 3.5px 10px;
+  border-radius: 4px;
+  background: {t['card_bg']};
+  border: 1px solid {t['surface_border']};
+  color: {t['fg_soft']};
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}}
+.hw-tag-dot {{ width: 6px; height: 6px; border-radius: 50%; background: {t['blue']}; flex: none; }}
+
+.hw-flow {{
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 28px 1.06fr 28px 1fr;
+  align-items: stretch;
+  min-height: 0;
+}}
+.hw-conn {{ display: flex; align-items: center; justify-content: center; }}
+.hw-card {{
+  background: {t['card_bg']};
+  border: 1px solid {t['card_border']};
+  border-radius: 6px;
+  padding: 13px 15px 13px;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  gap: 10px;
+  min-width: 0;
+}}
+.hw-card-core {{
+  background: linear-gradient(180deg, color-mix(in srgb, {t['blue_bg']} 70%, {t['card_bg']}) 0%, {t['card_bg']} 44%);
+  border: 1.5px solid {t['core_border']};
+  box-shadow: {t['core_shadow']};
+}}
+.hw-head {{ display: flex; align-items: flex-start; gap: 9px; }}
+.hw-num {{
+  width: 22px;
+  height: 22px;
+  border-radius: 4px;
+  flex: none;
+  margin-top: 1px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-family: ui-monospace, "SF Mono", Menlo, monospace;
+  font-size: 11.2px;
+  font-weight: 700;
+  background: {t['blue_bg']};
+  color: {t['blue_fg']};
+  border: 1px solid {t['blue_border']};
+}}
+.hw-head-text {{ display: flex; flex-direction: column; gap: 2px; min-width: 0; }}
+.hw-card-title {{
+  font-family: "Charter", "Iowan Old Style", "New York", "Palatino Linotype", Georgia, serif;
+  font-size: 15.5px;
+  font-weight: 700;
+  letter-spacing: -0.015em;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.hw-card-sub {{
+  font-size: 11.5px;
+  color: {t['fg_muted']};
+  white-space: nowrap;
+}}
+.hw-items {{
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}}
+.hw-item {{
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 9px;
+  border-radius: 5px;
+  background: {t['surface']};
+  border: 1px solid {t['surface_border']};
+  font-size: 11.5px;
+  color: {t['fg_soft']};
+  min-width: 0;
+}}
+.hw-item-left {{
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-weight: 600;
+  color: {t['fg']};
+  white-space: nowrap;
+}}
+.hw-item-right {{
+  font-size: 10.6px;
+  color: {t['fg_muted']};
+  white-space: nowrap;
+}}
+.hw-dot {{ width: 6px; height: 6px; border-radius: 50%; flex: none; }}
+.hw-dot-b {{ background: {t['blue']}; }}
+.hw-dot-g {{ background: {t['green']}; }}
+.hw-dot-a {{ background: {t['amber']}; }}
+.hw-foot-row {{
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: nowrap;
+}}
+.hw-pill {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 8px;
+  border-radius: 4px;
+  font-size: 10.8px;
+  font-weight: 600;
+  white-space: nowrap;
+}}
+.hw-pill-b {{ background: {t['blue_bg']}; border: 1px solid {t['blue_border']}; color: {t['blue_fg']}; }}
+.hw-pill-g {{ background: {t['green_bg']}; border: 1px solid {t['green_border']}; color: {t['green_fg']}; }}
+.hw-pill-a {{ background: {t['amber_bg']}; border: 1px solid {t['amber_border']}; color: {t['amber_fg']}; }}
+.hw-pill-n {{ background: {t['eq_bg']}; border: 1px solid {t['eq_border']}; color: {t['fg_muted']}; }}
+
+.hw-strip {{
+  flex: none;
+  background: {t['card_bg']};
+  border: 1px solid {t['card_border']};
+  border-radius: 6px;
+  padding: 8px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}}
+.hw-strip-group {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 11.5px;
+  color: {t['fg_soft']};
+  white-space: nowrap;
+}}
+.hw-strip-badge {{
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2.5px 8px;
+  border-radius: 4px;
+  font-size: 10.8px;
+  font-weight: 700;
+  background: {t['blue_bg']};
+  border: 1px solid {t['blue_border']};
+  color: {t['blue_fg']};
+  white-space: nowrap;
+}}
+.hw-strip-badge-muted {{
+  background: {t['surface']};
+  border: 1px solid {t['surface_border']};
+  color: {t['fg_muted']};
+}}
+</style>
+</head>
+<body>
+  <div class="hw-canvas">
+    <header class="hw-header">
+      <div class="hw-header-left">
+        <span class="hw-title" data-no-clip>How Lemmata works</span>
+        <span class="hw-div">|</span>
+        <span class="hw-sub" data-no-clip>Research stays in physics while background curation builds the Knowledge Map</span>
+      </div>
+      <span class="hw-header-tag" data-no-clip><span class="hw-tag-dot"></span>Plain Git · Human sign-off</span>
+    </header>
+
+    <main class="hw-flow">
+      <section class="hw-card" data-diagram-card="hw-researcher">
+        <div class="hw-head">
+          <span class="hw-num">1</span>
+          <div class="hw-head-text">
+            <span class="hw-card-title" data-no-clip>Researcher</span>
+            <span class="hw-card-sub" data-no-clip>Focused on physics, code, and checks</span>
+          </div>
+        </div>
+        <div class="hw-items">
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-b"></span>Tracked runs &amp; checks</span>
+            <span class="hw-item-right mono">lemmata track</span>
+          </div>
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-g"></span>Free-form Lab Notes</span>
+            <span class="hw-item-right mono">lemmata/notes/</span>
+          </div>
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-a"></span>Ruled-out regimes</span>
+            <span class="hw-item-right mono">BACKTRACKS.md</span>
+          </div>
+        </div>
+        <div class="hw-foot-row">
+          <span class="hw-pill hw-pill-n" data-no-clip>No inline graph bookkeeping</span>
+        </div>
+      </section>
+
+      <div class="hw-conn">{arrow_active}</div>
+
+      <section class="hw-card hw-card-core" data-diagram-card="hw-curator">
+        <div class="hw-head">
+          <span class="hw-num">2</span>
+          <div class="hw-head-text">
+            <span class="hw-card-title" data-no-clip>Background Curator</span>
+            <span class="hw-card-sub" data-no-clip>Non-blocking · Read-only on code &amp; data</span>
+          </div>
+        </div>
+        <div class="hw-items">
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-b"></span>Reads notes, runs &amp; receipts</span>
+            <span class="hw-item-right">At milestones</span>
+          </div>
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-g"></span>Writes Knowledge Map slides</span>
+            <span class="hw-item-right mono">lemmata/claims/</span>
+          </div>
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-a"></span>Protects accepted claims</span>
+            <span class="hw-item-right">Proposed Change</span>
+          </div>
+        </div>
+        <div class="hw-foot-row">
+          <span class="hw-pill hw-pill-b" data-no-clip>Atomic slides &amp; causal links</span>
+          <span class="hw-pill hw-pill-n" data-no-clip>Zero solver edits</span>
+        </div>
+      </section>
+
+      <div class="hw-conn">{arrow_quiet}</div>
+
+      <section class="hw-card" data-diagram-card="hw-human">
+        <div class="hw-head">
+          <span class="hw-num">3</span>
+          <div class="hw-head-text">
+            <span class="hw-card-title" data-no-clip>Human Review</span>
+            <span class="hw-card-sub" data-no-clip>Read, cross-check, and steer</span>
+          </div>
+        </div>
+        <div class="hw-items">
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-b"></span>Inspect slides &amp; Lab Notes</span>
+            <span class="hw-item-right">VS Code · Browser</span>
+          </div>
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-g"></span>Run fresh read-only checks</span>
+            <span class="hw-item-right">Clean / Discrepancy</span>
+          </div>
+          <div class="hw-item" data-no-clip>
+            <span class="hw-item-left"><span class="hw-dot hw-dot-a"></span>Approve or revert updates</span>
+            <span class="hw-item-right">One-click undo</span>
+          </div>
+        </div>
+        <div class="hw-foot-row">
+          <span class="hw-pill hw-pill-g" data-no-clip>Accepted &#x2713;</span>
+          <span class="hw-pill hw-pill-a" data-no-clip>Proposed Change</span>
+        </div>
+      </section>
+    </main>
+
+    <footer class="hw-strip" data-diagram-card="hw-plugins-strip">
+      <div class="hw-strip-group" data-no-clip>
+        <span class="hw-strip-badge">Acpira &amp; Antigravity plugins</span>
+        <span>Automatic safety checks, Lab-Note memory, and background curation</span>
+      </div>
+      <div class="hw-strip-group" data-no-clip>
+        <span class="hw-strip-badge hw-strip-badge-muted">Any MCP client</span>
+        <span>Claude Code, Codex, Cursor, OpenCode</span>
       </div>
     </footer>
   </div>
@@ -3212,6 +3579,8 @@ sup {{ font-size: 0.72em; line-height: 0; vertical-align: baseline; position: re
 def _render_diagram_html(spec: DiagramSpec, tokens_css: str) -> str:
     if spec.kind == "hero":
         return _render_hero_showcase_html(spec)
+    if spec.kind == "how_it_works":
+        return _render_how_it_works_html(spec, tokens_css)
     return _render_guardrails_loop_html(spec, tokens_css)
 
 
@@ -3249,11 +3618,11 @@ def _capture_diagram(
     jargon_hits = sorted(set(FORBIDDEN_DIAGRAM_JARGON_RE.findall(joined_text)))
     if jargon_hits:
         errors.append(f"forbidden internal jargon in diagram DOM: {jargon_hits}")
-    if spec.kind == "guardrails":
+    if spec.kind in {"guardrails", "how_it_works"}:
         if FORBIDDEN_DIAGRAM_DASH_RE.search(joined_text):
-            errors.append("forbidden em/en dash found in guardrails-loop diagram DOM")
+            errors.append(f"forbidden em/en dash found in {spec.kind} diagram DOM")
         if ":" in joined_text:
-            errors.append("forbidden colon found in guardrails-loop diagram DOM")
+            errors.append(f"forbidden colon found in {spec.kind} diagram DOM")
 
     overlaps = list(audit.get("cardOverlaps", []))
     if overlaps:
