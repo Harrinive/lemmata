@@ -3,6 +3,7 @@ from __future__ import annotations
 import contextlib
 import hashlib
 import json
+import math
 import os
 import re
 import shlex
@@ -50,7 +51,7 @@ from lemmata_core.models import (
     select_claim_receipt,
     select_verification_receipt,
 )
-from lemmata_core.paths import file_lock, resolve_workspace_file
+from lemmata_core.paths import file_lock, is_pyvenv_dir, resolve_workspace_file
 from lemmata_core.runs import RunCard, RunStatus
 from lemmata_core.text_sanitize import (
     normalize_double_escaped_latex,
@@ -682,7 +683,7 @@ def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
             for d in dirnames
             if d not in _IGNORED_SCAN_DIRS
             and not d.startswith(".")
-            and not (base / d / "pyvenv.cfg").is_file()
+            and not is_pyvenv_dir(base / d)
         )
         for fname in sorted(filenames):
             suffix = Path(fname).suffix.lower()
@@ -1952,20 +1953,40 @@ def _has_passing_receipt_grounding(
     return select_claim_receipt(root, artifacts, receipt_id=proposal.receipt_id) is not None
 
 
+def _canonical_regime_key(key: str) -> str:
+    return re.sub(r"[\s_-]+", "_", key.strip().lower())
+
+
+def _is_real_number(val: Any) -> bool:
+    return isinstance(val, (int, float)) and not isinstance(val, bool)
+
+
+def _regime_values_equal(va: Any, vb: Any) -> bool:
+    if _is_real_number(va) and _is_real_number(vb):
+        if isinstance(va, float) and isinstance(vb, float) and math.isnan(va) and math.isnan(vb):
+            return True
+        return bool(va == vb)
+    return str(va).strip().lower() == str(vb).strip().lower()
+
+
 def _regimes_conflict(
     regime_a: Mapping[str, Any],
     regime_b: Mapping[str, Any],
 ) -> bool:
-    """Return True when two normalized regimes share a key with conflicting values."""
+    """Return True when two normalized regimes share a canonical key with conflicting values."""
     norm_a = normalize_regime_values(dict(regime_a))
     norm_b = normalize_regime_values(dict(regime_b))
-    for key in set(norm_a) & set(norm_b):
-        va, vb = norm_a[key], norm_b[key]
-        if isinstance(va, (int, float)) and not isinstance(va, bool) and isinstance(vb, (int, float)) and not isinstance(vb, bool):
-            if float(va) != float(vb):
-                return True
-        elif str(va).strip().lower() != str(vb).strip().lower():
-            return True
+    by_canon_a: dict[str, list[Any]] = {}
+    for k, v in norm_a.items():
+        by_canon_a.setdefault(_canonical_regime_key(k), []).append(v)
+    by_canon_b: dict[str, list[Any]] = {}
+    for k, v in norm_b.items():
+        by_canon_b.setdefault(_canonical_regime_key(k), []).append(v)
+    for canon_key in set(by_canon_a) & set(by_canon_b):
+        for va in by_canon_a[canon_key]:
+            for vb in by_canon_b[canon_key]:
+                if not _regime_values_equal(va, vb):
+                    return True
     return False
 
 
@@ -2109,11 +2130,9 @@ def _merge_regime_canonical(
 ) -> dict[str, Any]:
     """Merge regime dicts while reusing existing key spelling on case/separator matches."""
     merged = dict(existing_regime)
-    canonical_map = {
-        re.sub(r"[\s_-]+", "_", k.strip().lower()): k for k in existing_regime
-    }
+    canonical_map = {_canonical_regime_key(k): k for k in existing_regime}
     for k, v in incoming_regime.items():
-        norm = re.sub(r"[\s_-]+", "_", k.strip().lower())
+        norm = _canonical_regime_key(k)
         target_key = canonical_map.get(norm, k)
         merged[target_key] = v
         canonical_map.setdefault(norm, target_key)

@@ -88,3 +88,11 @@ def is_standalone_tex_figure(path: Path) -> bool:
     return bool(
         _TEX_STANDALONE_CLASS_RE.search(stripped) and _TEX_BEGIN_DOC_RE.search(stripped)
     )
+
+
+def is_pyvenv_dir(path: Path) -> bool:
+    """Return True iff `path` contains a `pyvenv.cfg` file, failing closed on `OSError`."""
+    try:
+        return (path / "pyvenv.cfg").is_file()
+    except OSError:
+        return False

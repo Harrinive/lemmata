@@ -25,6 +25,7 @@ from lemmata_core import (
     run_agent_subprocess,
     workspace_config_path,
 )
+from lemmata_core.paths import is_pyvenv_dir
 from lemmata_verify.plot_lint import PlotLintFinding, lint_workspace_figures
 from pydantic import BaseModel, Field
 
@@ -279,7 +280,7 @@ def collect_figure_polish_targets(
                 for d in dirnames
                 if d not in _UNATTACHED_SKIP_DIRS
                 and not d.startswith(".")
-                and not (base / d / "pyvenv.cfg").is_file()
+                and not is_pyvenv_dir(base / d)
             )
             for fname in sorted(filenames):
                 if Path(fname).suffix.lower() not in _UNATTACHED_DISK_FIGURE_SUFFIXES:
@@ -310,7 +311,7 @@ def collect_figure_polish_targets(
                 if d not in _IGNORED_DIRS
                 and d != "lemmata"
                 and not d.startswith(".")
-                and not (base / d / "pyvenv.cfg").is_file()
+                and not is_pyvenv_dir(base / d)
             )
             for fname in sorted(filenames):
                 if not fname.endswith(".py"):

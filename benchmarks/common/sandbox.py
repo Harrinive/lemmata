@@ -24,6 +24,7 @@ from lemmata_core import (
     save_lemmata_config,
     workspace_config_path,
 )
+from lemmata_core.paths import is_pyvenv_dir
 
 ArmName = Literal["baseline", "lemmata"]
 
@@ -125,7 +126,7 @@ def discover_workspace_figures(workspace_dir: Path) -> list[str]:
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in _IGNORED_WALK_PARTS and not (base / d / "pyvenv.cfg").is_file()
+            if d not in _IGNORED_WALK_PARTS and not is_pyvenv_dir(base / d)
         )
         for fname in sorted(filenames):
             fp = base / fname

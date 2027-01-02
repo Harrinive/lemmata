@@ -530,6 +530,7 @@ def test_figure_presenter_ignores_vendor_venv_and_pydeps_directories(tmp_path: P
     for bad in (
         tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
         tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "dist-packages" / "pkg" / "icon.png",
         tmp_path / "scratch" / "customenv" / "share" / "icon.png",
     ):
         bad.parent.mkdir(parents=True, exist_ok=True)

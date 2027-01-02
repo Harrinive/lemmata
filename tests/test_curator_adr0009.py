@@ -1982,39 +1982,81 @@ def test_pr13_backtracks_recovers_entries_after_unclosed_html_comment_and_heals_
 
 
 @pytest.mark.unit
-def test_jaccard_dedup_vetoes_conflicting_regimes_and_figure_scan_skips_vendor_dirs(
-    tmp_path: Path,
-) -> None:
-    from lemmata_kg.curator import _discover_workspace_figures, _find_jaccard_duplicate
+def test_curator_jaccard_dedup_vetoes_conflicting_canonical_regimes(tmp_path: Path) -> None:
+    from lemmata_kg.curator import _regimes_conflict, apply_curation_delta
 
-    existing = ClaimNode(
-        id="N3-CERT-01",
-        title="Certified finite-N bound tightens substantially over the baseline",
-        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
-        status=EpistemicStatus.DRAFT,
-        regime={"N": 3, "B": 90},
+    shared_title = "Certified finite-N bound tightens substantially over the baseline"
+    shared_stmt = "Certified finite-N bound tightens substantially over the baseline under symmetric coupling."
+
+    def _seed_ws(label: str) -> tuple[Path, KnowledgeGraphEngine]:
+        ws = tmp_path / f"ws_regime_dedup_{label}"
+        eng = KnowledgeGraphEngine(ws)
+        apply_curation_delta(
+            ws,
+            CurationDelta(
+                new_claims=[
+                    ClaimProposalDelta(
+                        id="N3-CERT-01",
+                        title=shared_title,
+                        statement=shared_stmt,
+                        status=EpistemicStatus.DRAFT,
+                        regime={"N": 3, "B": 90, "b-field": 1},
+                    )
+                ]
+            ),
+            engine=eng,
+        )
+        return ws, eng
+
+    for claim_id, regime in (
+        ("N4-CERT-01", {"n": 4, "B": 90}),
+        ("BF2-CERT-01", {"b_field": 2}),
+        ("BIGINT-CERT-01", {"N": 10**18}),
+        ("BOOL-CERT-01", {"b-field": True}),
+    ):
+        ws, eng = _seed_ws(claim_id.lower())
+        apply_curation_delta(
+            ws,
+            CurationDelta(
+                new_claims=[
+                    ClaimProposalDelta(
+                        id=claim_id,
+                        title=shared_title,
+                        statement=shared_stmt,
+                        regime=regime,
+                    )
+                ]
+            ),
+            engine=eng,
+        )
+        assert {n.id for n in eng.list_nodes()} == {"N3-CERT-01", claim_id}
+
+    ws_dup, eng_dup = _seed_ws("dup")
+    apply_curation_delta(
+        ws_dup,
+        CurationDelta(
+            new_claims=[
+                ClaimProposalDelta(
+                    id="N3-DUP-01",
+                    title=shared_title,
+                    statement=shared_stmt,
+                    regime={"N": 3.0, "variant": "a"},
+                )
+            ]
+        ),
+        engine=eng_dup,
     )
-    diff_regime = ClaimProposalDelta(
-        id="N4-CERT-01",
-        title="Certified finite-N bound tightens substantially over the baseline",
-        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
-        regime={"N": 4, "B": 90},
-    )
-    same_regime = ClaimProposalDelta(
-        id="N3-DUP-01",
-        title="Certified finite-N bound tightens substantially over the baseline",
-        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
-        regime={"N": 3.0, "B": 90},
-    )
-    disjoint_regime = ClaimProposalDelta(
-        id="N3-ALT-01",
-        title="Certified finite-N bound tightens substantially over the baseline",
-        statement="Certified finite-N bound tightens substantially over the baseline under symmetric coupling.",
-        regime={"variant": "a"},
-    )
-    assert _find_jaccard_duplicate(diff_regime, [existing]) is None
-    assert _find_jaccard_duplicate(same_regime, [existing]) is existing
-    assert _find_jaccard_duplicate(disjoint_regime, [existing]) is existing
+    assert {n.id for n in eng_dup.list_nodes()} == {"N3-CERT-01"}
+    n3 = eng_dup.get_node("N3-CERT-01")
+    assert n3 is not None and n3.regime.get("N") == 3 and n3.regime.get("variant") == "a"
+
+    assert _regimes_conflict({"N": 10**18}, {"N": 10**18 + 1}) is True
+    assert _regimes_conflict({"x": float("nan")}, {"x": float("nan")}) is False
+
+
+@pytest.mark.unit
+def test_curator_figure_scan_skips_vendor_venv_and_unreadable_dirs(tmp_path: Path) -> None:
+    from lemmata_kg.curator import _discover_workspace_figures
 
     ws = tmp_path / "ws_vendor_figs"
     (ws / "figs").mkdir(parents=True)
@@ -2028,6 +2070,11 @@ def test_jaccard_dedup_vetoes_conflicting_regimes_and_figure_scan_skips_vendor_d
         bad.parent.mkdir(parents=True, exist_ok=True)
         bad.write_bytes(b"png")
     (ws / "scratch" / "myenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
-
-    discovered = _discover_workspace_figures(ws)
+    locked = ws / "scratch" / "locked_dir"
+    locked.mkdir(parents=True)
+    locked.chmod(0)
+    try:
+        discovered = _discover_workspace_figures(ws)
+    finally:
+        locked.chmod(0o755)
     assert list(discovered.keys()) == ["figs/real.png"]
