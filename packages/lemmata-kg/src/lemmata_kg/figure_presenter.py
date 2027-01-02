@@ -5,12 +5,15 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any, Literal
 
 from lemmata_core import (
+    CLAIMS_REL,
     CONTRACTS_REL,
+    FIGURES_JSONL_REL,
     AgentBackend,
     AgentRunner,
     build_agent_command,
@@ -25,7 +28,8 @@ from lemmata_core import (
 from lemmata_verify.plot_lint import PlotLintFinding, lint_workspace_figures
 from pydantic import BaseModel, Field
 
-from lemmata_kg.engine import KnowledgeGraphEngine
+from lemmata_kg.curator import DEFAULT_STATE_REL, load_curator_state
+from lemmata_kg.engine import KnowledgeGraphEngine, is_claim_protected, update_curator_watermarks
 from lemmata_kg.notes import discover_lab_notes
 from lemmata_kg.organizer import _load_registry_figure_captions
 
@@ -94,7 +98,7 @@ def snapshot_protected_science_files(
     *,
     allowed_plotting_scripts: Sequence[str] = (),
 ) -> dict[str, str]:
-    """Snapshot SHA-256 digests of immutable data files, contracts, and non-plotting solver scripts."""
+    """Snapshot SHA-256 digests of immutable data files, contracts, claims, figure registry, and non-plotting solver scripts."""
     root = Path(workspace_root).expanduser().resolve()
     allowed = {
         str(s).strip().replace("\\", "/").lstrip("./")
@@ -115,9 +119,17 @@ def snapshot_protected_science_files(
                 continue
             suffix = path.suffix.lower()
             is_contract = rel.startswith(f"{CONTRACTS_REL}/")
+            is_claim_file = rel.startswith(f"{CLAIMS_REL}/") and suffix == ".md"
+            is_figures_registry = rel == FIGURES_JSONL_REL
             is_data = suffix in _IMMUTABLE_DATA_SUFFIXES
             is_protected_solver = suffix == ".py" and rel not in allowed
-            if is_contract or is_data or is_protected_solver:
+            if (
+                is_contract
+                or is_claim_file
+                or is_figures_registry
+                or is_data
+                or is_protected_solver
+            ):
                 try:
                     digests[rel] = _sha256_file(path)
                 except OSError:
@@ -352,13 +364,96 @@ def _build_presenter_prompt(
         "You are running Lemmata Visual-Polish Mode (Figure Presenter).\n"
         "Inspect the target figures visually, fix every plot-lint issue and visual legibility flaw "
         "strictly by editing plotting code in `allowed_plotting_scripts` and running `--plot-only` "
-        "(using `.venv/bin/python` if present in the workspace, else `python3`) against existing saved datasets, "
-        "and update figure captions in `lemmata/figures.jsonl` and matching figure artifact `label`s in `lemmata/claims/*.md` cleanly.\n"
-        "NEVER modify solver physics modules, `lemmata/contracts/`, or saved `.h5`/`.npz`/`.npy`/`.csv` files.\n"
+        "(using `.venv/bin/python` if present in the workspace, else `python3`) against existing saved datasets.\n"
+        "NEVER modify solver physics modules, `lemmata/contracts/`, `lemmata/claims/*.md`, "
+        "`lemmata/figures.jsonl`, or saved `.h5`/`.npz`/`.npy`/`.csv` files.\n"
         "Do NOT call any MCP tools; inspect figures, edit plotting scripts in `allowed_plotting_scripts`, "
-        "run `--plot-only`, and update `lemmata/figures.jsonl` or `lemmata/claims/*.md` using standard file and terminal tools only.\n\n"
+        "and run `--plot-only` using standard file and terminal tools only.\n"
+        "In your final response, emit one `FIGURE_CAPTIONS_JSON: {\"path/to/fig.png\": \"concise reading-key caption\"}` "
+        "line for updated figures so Lemmata persists captions safely into the figure registry and unprotected claims.\n\n"
         + json.dumps(payload, indent=2, ensure_ascii=False)
     )
+
+
+_FIGURE_CAPTIONS_LINE_RE = re.compile(r"^\s*FIGURE_CAPTIONS_JSON:\s*(\{.*\})\s*$", re.MULTILINE)
+
+
+def _extract_presenter_captions(summary_text: str) -> dict[str, str]:
+    captions: dict[str, str] = {}
+    for match in _FIGURE_CAPTIONS_LINE_RE.finditer(summary_text):
+        try:
+            raw = json.loads(match.group(1))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(raw, dict):
+            for k, v in raw.items():
+                if isinstance(k, str) and k.strip() and isinstance(v, str) and v.strip():
+                    captions[k.strip()] = v.strip()
+    return captions
+
+
+def _apply_presenter_captions(root: Path, captions: Mapping[str, str]) -> None:
+    if not captions:
+        return
+    resolved_captions: dict[str, str] = {}
+    for raw_fig, raw_cap in captions.items():
+        rel = resolve_workspace_file(root, raw_fig)
+        if rel is None or Path(rel).suffix.lower() not in _FIGURE_SUFFIXES:
+            continue
+        cleaned = clean_figure_caption(raw_cap, rel)
+        if cleaned:
+            resolved_captions[rel] = cleaned
+    if not resolved_captions:
+        return
+
+    try:
+        from lemmata_runs import LemmataRunStore
+
+        store = LemmataRunStore(root)
+        runs = store.list_runs(limit=200)
+        fig_to_run_ids: dict[str, list[str]] = {}
+        for run in runs:
+            for rf in run.figures:
+                rel_rf = resolve_workspace_file(root, rf)
+                if rel_rf is not None:
+                    fig_to_run_ids.setdefault(rel_rf, []).append(run.run_id)
+        for rel, cap in resolved_captions.items():
+            store.register_figure(root / rel, run_ids=fig_to_run_ids.get(rel, []), caption=cap)
+    except Exception:
+        pass
+
+    try:
+        kg = KnowledgeGraphEngine(root)
+        with kg.mutation_lock():
+            state, _ = load_curator_state(root / DEFAULT_STATE_REL)
+            watermarks = dict(state.curator_last_semantic_sha256)
+            updated_watermarks: dict[str, str] = {}
+            for node in kg.list_nodes():
+                if node.status.value in {"superseded", "refuted", "quarantined"} or (
+                    node.priority.value == "archived"
+                ):
+                    continue
+                is_prot, _ = is_claim_protected(node, watermarks)
+                if is_prot:
+                    continue
+                changed = False
+                new_arts = []
+                for art in node.artifacts:
+                    rel_art = resolve_workspace_file(root, art.file) if art.file else None
+                    if rel_art is not None and rel_art in resolved_captions:
+                        new_cap = resolved_captions[rel_art]
+                        if art.label != new_cap:
+                            art = art.model_copy(update={"label": new_cap})
+                            changed = True
+                    new_arts.append(art)
+                if changed:
+                    updated_node = node.model_copy(update={"artifacts": new_arts})
+                    saved = kg.upsert_node(updated_node, actor="curator", editorial=True)
+                    updated_watermarks[saved.id] = saved.semantic_sha256()
+            if updated_watermarks:
+                update_curator_watermarks(root, updates=updated_watermarks, create_if_missing=True)
+    except Exception:
+        pass
 
 
 def _looks_like_agent_jsonl(text: str) -> bool:
@@ -469,9 +564,6 @@ def run_figure_presenter(
     violations = verify_no_protected_mutations(
         root, before_digests, allowed_plotting_scripts=scripts
     )
-    _, _, findings_after, figures_after, scripts_after = evaluate_figure_polish_need(
-        root, mode="always", study_id=study_id, claim_id=claim_id
-    )
     parsed_text, tool_calls = parse_agent_stream_json(res.stdout or "")
     stdout_str = (res.stdout or "").strip()
     stderr_str = (res.stderr or "").strip()
@@ -506,6 +598,13 @@ def run_figure_presenter(
         or ("a tool required the" in diag_low and "permission" in diag_low)
         or ("no output produced" in diag_low and "permission" in diag_low)
         or ("headless mode cannot prompt" in diag_low)
+    )
+    if not violations and not is_perm_denied:
+        extracted_captions = _extract_presenter_captions(raw_summary)
+        if extracted_captions:
+            _apply_presenter_captions(root, extracted_captions)
+    _, _, findings_after, figures_after, scripts_after = evaluate_figure_polish_need(
+        root, mode="always", study_id=study_id, claim_id=claim_id
     )
     if is_perm_denied:
         denial_summary = stderr_str or ("\n".join(diag_parts).strip()) or raw_summary

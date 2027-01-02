@@ -438,3 +438,83 @@ def test_figure_presenter_flags_headless_permission_denial(
     )
     assert cli_immut.exit_code == 2
     assert json.loads(cli_immut.output)["immutability_ok"] is False
+
+
+@pytest.mark.unit
+def test_figure_presenter_protects_claims_and_applies_captions_via_engine_and_store(
+    tmp_path: Path,
+) -> None:
+    from lemmata_core import EpistemicStatus
+    from lemmata_kg.curator import DEFAULT_STATE_REL, load_curator_state
+    from lemmata_kg.engine import update_curator_watermarks
+    from lemmata_runs import LemmataRunStore
+
+    fig = tmp_path / "figs" / "gap.png"
+    _write_png(fig)
+    eng = KnowledgeGraphEngine(tmp_path)
+    draft_node = eng.upsert_node(
+        ClaimNode(
+            id="C-DRAFT",
+            title="Draft claim",
+            statement="Gap scaling.",
+            curated_by="curator",
+            artifacts=[ArtifactRef(file="figs/gap.png")],
+        ),
+        actor="curator",
+    )
+    update_curator_watermarks(
+        tmp_path, updates={draft_node.id: draft_node.semantic_sha256()}, create_if_missing=True
+    )
+    eng.upsert_node(
+        ClaimNode(
+            id="C-ACC",
+            title="Accepted claim",
+            statement="Locked result.",
+            status=EpistemicStatus.ACCEPTED,
+            curated_by="researcher",
+            artifacts=[ArtifactRef(file="figs/gap.png", label="Original human caption")],
+        ),
+        actor="researcher",
+    )
+
+    cap_text = "Spectral gap (GHz) vs external flux for the baseline lattice model."
+    caption_jsonl = (
+        json.dumps(
+            {
+                "event": "result",
+                "result": {
+                    "response": f'Polished figure.\nFIGURE_CAPTIONS_JSON: {{"figs/gap.png": "{cap_text}"}}'
+                },
+            }
+        )
+        + "\n"
+    )
+    res_cap = run_figure_presenter(
+        tmp_path,
+        mode="always",
+        backend="agy",
+        runner=lambda argv, cwd, env, timeout_s: AgentInvocationResult(0, caption_jsonl, "", 0.1),
+    )
+    assert res_cap.ran is True
+    assert res_cap.immutability_ok is True
+    assert not any(f.code == "missing_caption" for f in res_cap.findings_after)
+
+    reloaded_draft = eng.get_node("C-DRAFT")
+    reloaded_acc = eng.get_node("C-ACC")
+    assert reloaded_draft is not None and reloaded_draft.artifacts[0].label == cap_text
+    assert reloaded_acc is not None and reloaded_acc.artifacts[0].label == "Original human caption"
+    state_after, _ = load_curator_state(tmp_path / DEFAULT_STATE_REL)
+    assert state_after.curator_last_semantic_sha256.get("C-DRAFT") == reloaded_draft.semantic_sha256()
+    traced = LemmataRunStore(tmp_path).trace_figure(fig)
+    assert traced and traced[0].caption == cap_text
+
+    def rogue_claim_edit(
+        argv: list[str], cwd: Path, env: dict[str, str], timeout_s: float
+    ) -> AgentInvocationResult:
+        p = tmp_path / "lemmata" / "claims" / "C-ACC.md"
+        p.write_text(p.read_text(encoding="utf-8") + "\nTampered.\n", encoding="utf-8")
+        return AgentInvocationResult(0, "Edited claim directly.", "", 0.1)
+
+    res_rogue = run_figure_presenter(tmp_path, mode="always", backend="agy", runner=rogue_claim_edit)
+    assert res_rogue.immutability_ok is False
+    assert any("lemmata/claims/C-ACC.md" in v for v in res_rogue.violations)

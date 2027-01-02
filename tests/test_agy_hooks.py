@@ -700,3 +700,71 @@ def test_agy_hooks_cold_start_briefing_once_only_when_state_exists(
         )
         == {}
     )
+
+
+@pytest.mark.unit
+def test_agy_hooks_pre_tool_guards_contracts_and_scientific_binaries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("LEMMATA_CURATOR_ACTIVE", raising=False)
+    monkeypatch.delenv("LEMMATA_PRESENTER_ACTIVE", raising=False)
+    mod = _load_agy_hooks()
+
+    ws = tmp_path / "ws_guard"
+    init_physics_project(ws)
+    (ws / "lemmata" / "contracts").mkdir(parents=True, exist_ok=True)
+    (ws / "sweep.h5").write_bytes(b"HDF5")
+
+    deny_contract = mod.handle_pre_tool(
+        {
+            "cwd": str(ws),
+            "toolCall": {
+                "name": "write_file",
+                "args": {"Path": str(ws / "lemmata" / "contracts" / "spec.yaml")},
+            },
+        }
+    )
+    assert deny_contract.get("decision") == "deny"
+    assert "contracts/" in deny_contract.get("reason", "")
+
+    deny_rm = mod.handle_pre_tool(
+        {
+            "cwd": str(ws),
+            "toolCall": {
+                "name": "run_command",
+                "args": {"CommandLine": "rm -f sweep.h5"},
+            },
+        }
+    )
+    assert deny_rm.get("decision") == "deny"
+    assert "safe_cleanup" in deny_rm.get("reason", "")
+
+    assert (
+        mod.handle_pre_tool(
+            {
+                "cwd": str(ws),
+                "toolCall": {"name": "write_file", "args": {"Path": str(ws / "solver.py")}},
+            }
+        )
+        == {}
+    )
+    assert (
+        mod.handle_pre_tool(
+            {
+                "cwd": str(ws),
+                "toolCall": {"name": "run_command", "args": {"CommandLine": "python3 solver.py"}},
+            }
+        )
+        == {}
+    )
+
+    plugin_root = install_antigravity_plugin(
+        tmp_path / "plugins_guard",
+        plugins_dir=REPO_ROOT / "plugins",
+        venv_bin=tmp_path / "venv" / "bin",
+        include_mcp_config=False,
+    )
+    hooks_cfg = json.loads((plugin_root / "hooks.json").read_text(encoding="utf-8"))
+    assert "PreToolUse" in hooks_cfg["lemmata-lifecycle"]
+    assert "pre-tool" in hooks_cfg["lemmata-lifecycle"]["PreToolUse"][0]["hooks"][0]["command"]

@@ -11,11 +11,13 @@ Usage (from `<plugin_root>/hooks.json`, cwd = plugin dir):
 from __future__ import annotations
 
 import contextlib
+import fnmatch
 import hashlib
 import json
 import math
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -43,6 +45,26 @@ _NOTE_TRIGGER_TOOLS = frozenset(
     }
 )
 _SUPPRESSED_ROLE_ENVS = ("LEMMATA_CURATOR_ACTIVE", "LEMMATA_PRESENTER_ACTIVE")
+_SHELL_TOOL_NAMES = frozenset({"run_command", "bash", "shell", "terminal"})
+_PROTECTED_BINARY_GLOBS = ("*.h5", "*.hdf5", "*.npz", "*.zarr", "*.ckpt", "*.jld2")
+_SHELL_SPLIT_RE = re.compile(r"\s*(?:&&|\|\||[;|\n])\s*")
+_SHELL_WRAPPER_CMDS = frozenset({"env", "command", "sudo", "nice", "nohup", "xargs"})
+_SHELL_WRITE_REDIR_RE = re.compile(r"(?:>>?|\btee\s+(?:-a\s+)?)\s*['\"]?([^\s'\"|;&]+)")
+_SHELL_MUTATE_CMD_RE = re.compile(
+    r"(?:^|[;&|\n]\s*)(?:(?:sudo|env|command|nice|nohup)\s+)*(?:\S*/)?(mv|cp|rm|unlink|truncate|touch|sed|perl|chmod)\b"
+)
+_RECURSIVE_DESTRUCTIVE_RE = (
+    re.compile(
+        r"(?:^|[;&|\n]\s*)(?:(?:sudo|env|command|nice|nohup|xargs)\s+)*(?:\S*/)?rm\s+[^\n]*(?:-[^\s]*[rR]|--recursive)"
+    ),
+    re.compile(r"\bgit\s+worktree\s+remove\b"),
+    re.compile(r"\bgit\s+clean\s+[^\n]*-[^\s]*[fdxX]"),
+    re.compile(r"\bfind\b[^\n]*\s-delete\b"),
+    re.compile(r"\bshutil\.rmtree\b"),
+)
+_DIRECT_RM_RE = re.compile(
+    r"(?:^|[;&|\n]\s*)(?:(?:sudo|env|command|nice|nohup|xargs)\s+)*(?:\S*/)?(?:rm|unlink)\b"
+)
 
 
 def _is_nested_lemmata_role() -> bool:
@@ -276,6 +298,166 @@ def _save_conv_state(path: Path, conv_id: str, state: dict[str, Any]) -> None:
                 os.unlink(tmp_name)
     except OSError:
         pass
+
+
+def _is_scientific_binary(path: Path | str) -> bool:
+    p = Path(str(path).rstrip("/"))
+    return any(fnmatch.fnmatch(part.lower(), pat) for part in p.parts for pat in _PROTECTED_BINARY_GLOBS)
+
+
+def _is_readonly_contract_path(raw_path: str, ws: Path) -> bool:
+    cleaned = raw_path.strip()
+    if not cleaned:
+        return False
+    try:
+        cand = Path(cleaned).expanduser()
+        resolved = cand.resolve() if cand.is_absolute() else (ws / cand).resolve()
+        rel = resolved.relative_to(ws)
+    except (OSError, ValueError):
+        return False
+    parts = tuple(p.lower() for p in rel.parts)
+    return len(parts) >= 2 and parts[:2] == ("lemmata", "contracts")
+
+
+def _find_protected_binaries_under(target: Path, *, max_results: int = 10) -> list[str]:
+    if not target.exists():
+        return []
+    if target.is_file():
+        return [str(target)] if _is_scientific_binary(target.name) else []
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(target):
+        dirnames[:] = [d for d in dirnames if d not in {".git", ".venv", "node_modules", ".lemmata"}]
+        for d in list(dirnames):
+            if _is_scientific_binary(d):
+                found.append(os.path.relpath(os.path.join(dirpath, d), target))
+                dirnames.remove(d)
+                if len(found) >= max_results:
+                    return sorted(set(found))
+        for fname in filenames:
+            if _is_scientific_binary(fname):
+                found.append(os.path.relpath(os.path.join(dirpath, fname), target))
+                if len(found) >= max_results:
+                    return sorted(set(found))
+    return sorted(set(found))
+
+
+def handle_pre_tool(payload: dict[str, Any]) -> dict[str, Any]:
+    if _is_nested_lemmata_role():
+        return {}
+    ws = _resolve_workspace_root(payload)
+    if ws is None:
+        return {}
+    tc = payload.get("toolCall")
+    if not isinstance(tc, dict):
+        return {}
+    name = str(tc.get("name") or "")
+    name_low = name.lower()
+    args = tc.get("args")
+    if not isinstance(args, dict):
+        return {}
+
+    if name in _NOTE_TRIGGER_TOOLS:
+        for key in ("Path", "path", "TargetFile", "file_path"):
+            val = args.get(key)
+            if isinstance(val, str) and _is_readonly_contract_path(val, ws):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Blocked write to read-only verification contract ({val.strip()}). "
+                        "Verification contracts under lemmata/contracts/ are caller-owned."
+                    ),
+                }
+        return {}
+
+    if name_low not in _SHELL_TOOL_NAMES:
+        return {}
+
+    command = ""
+    for key in ("CommandLine", "command", "cmd"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            command = val
+            break
+    if not command:
+        return {}
+
+    active_cwd = ws
+    for seg in _SHELL_SPLIT_RE.split(command):
+        seg = seg.strip()
+        if not seg:
+            continue
+        for m in _SHELL_WRITE_REDIR_RE.finditer(seg):
+            raw = m.group(1).strip()
+            if raw and _is_readonly_contract_path(str(active_cwd / raw if not Path(raw).is_absolute() else raw), ws):
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Blocked shell mutation targeting read-only verification contract ({raw}). "
+                        "Verification contracts under lemmata/contracts/ are caller-owned."
+                    ),
+                }
+        try:
+            tokens = shlex.split(seg)
+        except ValueError:
+            tokens = seg.split()
+        while tokens and (
+            Path(tokens[0]).name in _SHELL_WRAPPER_CMDS
+            or ("=" in tokens[0] and not tokens[0].startswith("-"))
+        ):
+            if Path(tokens[0]).name in _SHELL_WRAPPER_CMDS:
+                tokens = tokens[1:]
+                while tokens and tokens[0].startswith("-"):
+                    tokens = tokens[1:]
+            else:
+                tokens = tokens[1:]
+        if not tokens:
+            continue
+        cmd_name = Path(tokens[0]).name
+        if cmd_name == "cd" and len(tokens) >= 2:
+            cand = Path(tokens[1]).expanduser()
+            active_cwd = cand if cand.is_absolute() else (active_cwd / cand)
+            continue
+        if _SHELL_MUTATE_CMD_RE.search(seg):
+            for tok in tokens[1:]:
+                if tok.startswith("-") or tok in {">", ">>"}:
+                    continue
+                p = Path(tok).expanduser()
+                full = p if p.is_absolute() else (active_cwd / p)
+                if _is_readonly_contract_path(str(full), ws):
+                    return {
+                        "decision": "deny",
+                        "reason": (
+                            f"Blocked shell mutation targeting read-only verification contract ({tok}). "
+                            "Verification contracts under lemmata/contracts/ are caller-owned."
+                        ),
+                    }
+        is_recursive = any(pat.search(seg) for pat in _RECURSIVE_DESTRUCTIVE_RE)
+        is_direct_rm = bool(_DIRECT_RM_RE.search(seg))
+        if is_recursive or is_direct_rm:
+            targets: list[Path] = []
+            if cmd_name in {"rm", "unlink", "git", "find"}:
+                for tok in tokens[1:]:
+                    if tok.startswith("-") or tok in {"worktree", "remove", "clean"}:
+                        continue
+                    p = Path(tok).expanduser()
+                    targets.append(p if p.is_absolute() else (active_cwd / p))
+            scan_targets = targets if targets else ([active_cwd] if is_recursive else [])
+            protected: list[str] = []
+            for target in scan_targets:
+                if _is_scientific_binary(target):
+                    protected.append(str(target))
+                elif is_recursive and target.exists():
+                    protected.extend(_find_protected_binaries_under(target))
+            if protected:
+                preview = ", ".join(sorted(set(protected))[:5])
+                return {
+                    "decision": "deny",
+                    "reason": (
+                        f"Blocked destructive delete over simulation data ({preview}). "
+                        "Use safe_cleanup instead of raw rm."
+                    ),
+                }
+    return {}
 
 
 def handle_post_tool(payload: dict[str, Any]) -> dict[str, Any]:
@@ -657,15 +839,15 @@ def handle_pre_invocation(payload: dict[str, Any]) -> dict[str, Any]:
     extras: list[str] = []
     if has_root_progress:
         extras.append(
-            "Detected root `progress.md`; move milestone summaries into `lemmata/notes/` so the live Knowledge Map updates."
+            "Detected root `progress.md`; write new milestone Lab Notes in `lemmata/notes/<stage>.md` so the live Knowledge Map updates."
         )
     if has_root_notes_dir or has_root_notes_md:
         extras.append(
-            "Detected root notes outside `lemmata/notes/`; move them into `lemmata/notes/<stage>.md` so the live Knowledge Map ingests them."
+            "Detected root notes outside `lemmata/notes/`; write new incremental Lab Notes in `lemmata/notes/<stage>.md` (leave user-owned repo notes in place)."
         )
     if has_root_backtracks:
         extras.append(
-            "Detected root `BACKTRACKS.md`; move ruled-out regimes into `lemmata/BACKTRACKS.md`."
+            "Detected root `BACKTRACKS.md`; record new ruled-out regimes in `lemmata/BACKTRACKS.md`."
         )
     extra = (" " + " ".join(extras)) if extras else ""
 
@@ -700,7 +882,9 @@ def main(argv: list[str] | None = None) -> int:
         payload = {}
 
     try:
-        if mode == "post-tool":
+        if mode == "pre-tool":
+            out = handle_pre_tool(payload)
+        elif mode == "post-tool":
             out = handle_post_tool(payload)
         elif mode == "pre-invocation":
             out = handle_pre_invocation(payload)

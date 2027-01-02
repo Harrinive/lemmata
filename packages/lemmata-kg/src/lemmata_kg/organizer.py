@@ -457,15 +457,23 @@ def _is_scaffold_boilerplate_family(fam: CorpusFamily) -> bool:
     all_files = (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
     if not all_files:
         return False
-    if fam.script_count == 0 and all(
-        (parts := [p for p in re.sub(r"^(?:\./)+", "", f.replace("\\", "/")).split("/") if p])
-        and len(parts) >= 2
-        and parts[0].lower() == "files"
-        and Path(f).suffix.lower() in {".txt", ".pdf"}
-        for f in all_files
-    ):
-        return True
     return all(_is_scaffold_boilerplate_file(f) for f in all_files)
+
+
+def _family_matches_excluded_prefixes(
+    fam: CorpusFamily,
+    excluded_prefixes: tuple[str, ...],
+) -> bool:
+    if not excluded_prefixes:
+        return False
+    all_files = (*fam.canonical_files, *fam.supporting_files, *fam.superseded_files)
+    if not all_files:
+        return False
+    for raw_f in all_files:
+        norm = re.sub(r"^(?:\./)+", "", raw_f.replace("\\", "/")).lower()
+        if not any(norm == p.rstrip("/") or norm.startswith(p) for p in excluded_prefixes):
+            return False
+    return True
 
 
 def _canonical_file_cap(lineage_hint: LineageHint) -> int:
@@ -2521,6 +2529,7 @@ def analyze_knowledge_graph(
     include_corpus_coverage: bool = True,
     corpus: CorpusInventory | None = None,
     staleness_by_id: Mapping[str, ClaimStaleness] | None = None,
+    excluded_family_prefixes: Sequence[str] | None = None,
 ) -> GraphStructureAudit:
     """Audit Knowledge Graph priority balance, spine connectivity, epistemic tension, grounding, and coverage."""
     root = Path(workspace_root).expanduser().resolve()
@@ -2798,11 +2807,17 @@ def analyze_knowledge_graph(
 
     if include_corpus_coverage:
         inventory = corpus if corpus is not None else scan_research_corpus(root, max_families=500)
+        norm_excluded = tuple(
+            re.sub(r"^(?:\./)+", "", p.replace("\\", "/")).strip().rstrip("/").lower() + "/"
+            for p in (excluded_family_prefixes or ())
+            if p and p.strip().strip("/")
+        )
         eligible = [
             fam
             for fam in inventory.families
             if not (fam.lineage_hint == "figure_bundle" and fam.total_files <= 3)
             and not _is_scaffold_boilerplate_family(fam)
+            and not _family_matches_excluded_prefixes(fam, norm_excluded)
         ]
 
         all_scanned_files: set[str] = set()

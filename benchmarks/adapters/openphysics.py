@@ -208,7 +208,7 @@ class OpenPhysicsAdapter:
 
     suite_name = "openphysics"
 
-    def __init__(self, *, python_bin: str | Path | None = None, max_grade_timeout_s: float = 600.0) -> None:
+    def __init__(self, *, python_bin: str | Path | None = None, max_grade_timeout_s: float = 3600.0) -> None:
         self.python_bin = str(python_bin) if python_bin else sys.executable
         self.max_grade_timeout_s = max_grade_timeout_s
 

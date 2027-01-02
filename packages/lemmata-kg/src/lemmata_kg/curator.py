@@ -169,9 +169,9 @@ Rules:
    - Keep each claim atomic at 1 slide/step per claim (one primary optimum or regime per
      numeric claim; when one run reports multiple distinct scalar observables/channels,
      preserve every key observable in the claim or split into per-observable claims; verify
-     simple stated identities such as $\sqrt{J}$ vs $J$; multiple claims may share a
+     algebraic consistency of stated scalings and identities; multiple claims may share a
      `run_id` and `receipt_id`). Reuse exact `regime` key names from `existing_claims_digest`
-     (never duplicate synonyms such as `d`/`degree` or `m`/`modes`). Check
+     (never duplicate equivalent parameter keys under different spellings or abbreviations). Check
      `existing_claims_digest` before emitting `new_claims` to avoid duplicates; emit
      `update_claims` or `new_edges` instead.
    - Write `summary` as a crisp 1-2 sentence physical takeaway (target <= 180 chars; never
@@ -1026,7 +1026,7 @@ def run_stage_a(
         if split_brain_notes:
             warnings.append(
                 f"Detected root note/backtrack files outside lemmata/: {', '.join(split_brain_notes)}; "
-                "move into lemmata/notes/ or lemmata/BACKTRACKS.md for automatic curation."
+                "write new incremental Lab Notes in lemmata/notes/ or ruled-out regimes in lemmata/BACKTRACKS.md."
             )
             root_note_candidates = [
                 rel for rel in split_brain_notes if Path(rel).name.lower() != "backtracks.md"
@@ -1041,7 +1041,7 @@ def run_stage_a(
                     if changed_notes:
                         warnings.append(
                             "Ingested root note(s) outside lemmata/notes/ as read-only fallback; "
-                            "move them into lemmata/notes/."
+                            "write new Lab Notes in lemmata/notes/."
                         )
 
         evidence = EvidenceBundle(
@@ -2398,8 +2398,9 @@ def apply_curation_delta(
                 ):
                     sole_note_rel = resolve_workspace_file(root, eff_evidence.lab_notes[0].path)
                     if sole_note_rel is not None:
+                        note_role = "lab_note" if is_lab_note_path(sole_note_rel) else "note"
                         validated_arts = _merge_artifacts(
-                            validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
+                            validated_arts, [ArtifactRef(file=sole_note_rel, role=note_role)]
                         )
                 selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
                 if selected is not None:
@@ -2572,8 +2573,9 @@ def apply_curation_delta(
                             if a.file
                         )
                         if not already_linked:
+                            note_role = "lab_note" if is_lab_note_path(sole_note_rel) else "note"
                             validated_arts = _merge_artifacts(
-                                validated_arts, [ArtifactRef(file=sole_note_rel, role="lab_note")]
+                                validated_arts, [ArtifactRef(file=sole_note_rel, role=note_role)]
                             )
                 selected = select_claim_receipt(root, validated_arts, receipt_id=proposal.receipt_id)
                 if selected is not None:

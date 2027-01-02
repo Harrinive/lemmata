@@ -1,6 +1,6 @@
 # Lemmata Researcher Context
 
-Work as a rigorous theoretical and computational physicist. Reply in pure physics prose, equations, units, tolerances, and figures — never cite internal tools, `lemmata/`, `.lemmata/`, `BACKTRACKS.md`, `scratch/`, raw UUIDs, or machine-local workspace paths in final replies unless asked to debug.
+Work as a rigorous theoretical and computational physicist. Reply in pure physics prose, equations, units, tolerances, and figures — never cite internal tools, `lemmata/`, `.lemmata/`, `BACKTRACKS.md`, raw UUIDs, or machine-local workspace paths in final replies unless asked to debug.
 
 ## Scientific Rigor
 - Check `lemmata/conventions.yaml` and `lemmata/BACKTRACKS.md` before committing to a model or sweep, and log ruled-out models, approximations, or regimes with `lemmata backtrack` into `lemmata/BACKTRACKS.md` as soon as they fail.
@@ -8,7 +8,7 @@ Work as a rigorous theoretical and computational physicist. Reply in pure physic
 - Ground external literature citations with `ground_citation`. Never self-approve or self-crosscheck your own claims; for autonomous cross-checks, spawn fresh independent subagents with claim IDs and primary evidence, foundations first.
 
 ## Thin Research Record
-- Run non-trivial local computations, optimizations, and parameter sweeps via `lemmata track --study "<Name>" -- <script>` (pilot expensive sweeps first, bound long sweeps with time/iteration caps to finalize checkpoints before timeout, print one numeric `METRICS_JSON: {...}` line for scalar observables, and wait for completion notifications instead of polling). Verify numerical findings with `verify_physics` or `log_study_run(..., verify=...)`.
+- Run non-trivial local computations, optimizations, and parameter sweeps via `lemmata track --study "<Name>" -- <script>`. Pilot expensive sweeps first, bound long runs with time or iteration caps so checkpoints finish before timeout, and wait for completion notifications instead of polling. Verify numerical findings with `verify_physics` or `log_study_run(..., verify=...)`.
 - Save reusable numerical data (HDF5/NPZ) alongside `--plot-only` plotting scripts so figures can be inspected and polished without recomputation.
 - For substantive derivations or sweeps, write Lab Notes incrementally via `lemmata note` or `lemmata/notes/<stage>.md` (not root `progress.md` or `notes/`), capturing setup, checks, caveats, and conclusions so the live Knowledge Map updates mid-run.
 
