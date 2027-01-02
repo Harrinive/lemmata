@@ -2,24 +2,24 @@
 
 > Workbench for autonomous research and human learning, with an interactive Knowledge Map, verification guardrails, and live compute monitoring.
 
-Lemmata (`lemmata` 0.9.0, Python 3.11+, MIT) installs via `uv tool install lemmata` and exposes the `lemmata` CLI plus the `lemmata-mcp` stdio server (9 local tools and conditional `cluster_jobs`).
-It integrates with Antigravity, Claude Code, Codex, Cursor, OpenCode, Acpira, VS Code, and the standalone browser viewer (`lemmata view`).
-Canonical project state lives in plain text under `lemmata/` (claims with `draft` and `accepted` statuses, conventions, backtracks, run cards, promoted receipts, and pinned views), while disposable caches and revision-pinned `ClaimCrosscheck` records stay in gitignored `.lemmata/`.
-Core workflows cover semantic-zoom Knowledge Map reading and multi-select triage, derived 1-hop staleness, standalone TikZ `.tex` and `.pdf` figure previews, live local and Slurm compute monitoring with HDF5/NPZ `complex128` array slicing, tamper-evident verification receipts, and bounded autonomous frontier loops.
+Lemmata (`lemmata` 0.9.0, Python 3.11+, MIT) installs via `uv tool install lemmata` and exposes the 24-command `lemmata` CLI plus the `lemmata-mcp` stdio server (9 local tools and conditional `cluster_jobs`).
+It ships native plugins for Acpira and Antigravity (automatic safety guardrails, Lab-Note memory, and background Knowledge Map curation) and integrates standalone with Claude Code, Codex, Cursor, OpenCode, VS Code, and the browser viewer (`lemmata view`).
+Canonical project state lives in plain text under `lemmata/` (Lab Notes under `lemmata/notes/`, claims with `draft` and `accepted` statuses, conventions, backtracks, run cards, promoted receipts, and pinned views), while disposable caches and revision-pinned `ClaimCrosscheck` records stay in gitignored `.lemmata/`.
+Core workflows pair a physics-focused Researcher (`lemmata track`, `lemmata note`, `lemmata backtrack`, `verify_physics`) with a non-blocking, read-only Background Curator (`lemmata curate`), alongside semantic-zoom Knowledge Map reading, Plots-first Compute & Data with `scatter3d` and HDF5/NPZ `complex128` slicing, tamper-evident verification receipts, and bounded autonomous frontier loops.
 
 ## Install and Reference
 
 - [Agent Install Runbook](docs/install-agent.md): Non-interactive installation steps for coding agents using `uv`, `lemmata mcp-install`, `lemmata install-vscode-extension`, and `lemmata doctor`.
-- [Overview and Quick Start](README.md): Visual tour, core principles, quick start commands, and demo entry point.
-- [Full Reference](docs/reference.md): 19-command CLI table, 9+1 MCP tools, Acpira vs standalone parity, workspace layout, customization guide, and 8-package repo map.
+- [Overview and Quick Start](README.md): Visual tour, how Lemmata works, core principles, quick start commands, and demo entry point.
+- [Full Reference](docs/reference.md): 24-command CLI table, 9+1 MCP tools, Acpira, Antigravity, and standalone parity, workspace layout, customization guide, and 8-package repo map.
 
 ## Core Documentation
 
-- [VS Code Extension Guide](vscode-extension/README.md): Knowledge Map and Compute & Data views, shortcuts, multi-select actions, settings, and shared Python setup.
+- [VS Code Extension Guide](vscode-extension/README.md): Knowledge Map and Plots-first Compute & Data views, `scatter3d`, shortcuts, multi-select actions, settings, and shared Python setup.
 - [Verification and Review](docs/verification-review.md): Numerical receipts, canonical `draft` and `accepted` semantics, revision-pinned cross-checks, derived staleness, and batch recovery.
 - [Terminal Research Loops](docs/research-loop.md): `lemmata frontier`, `step`, and `run` wall-clock budgets, Slurm admission rules, and isolated read-only review.
 - [Architecture](ARCHITECTURE.md): Eight-package layer boundaries, protocol interfaces, storage contracts, and security controls.
-- [Architecture Decision Records](docs/decisions/README.md): Append-only ADRs `0001` through `0009` covering claim ontology, storage, inspection tiers, UI design, and three-role agent workflow/prompt design.
+- [Architecture Decision Records](docs/decisions/README.md): Append-only ADRs `0001` through `0010` covering claim ontology, storage, inspection tiers, UI design, three-role workflow, and three-medium presentation craft.
 
 ## Examples and Releases
 

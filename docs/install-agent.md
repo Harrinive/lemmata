@@ -68,6 +68,7 @@ lemmata mcp-install --client auto --json
 ```
 
 - If the user named a specific app, pass `--client claude`, `--client antigravity`, `--client cursor`, `--client codex`, `--client opencode`, or `--client acpira`.
+- For **Acpira** and **Antigravity**, `lemmata mcp-install` also installs the native Lemmata plugin (physics rules, skills, and automatic safety/curation hooks). For **Claude Code**, **Cursor**, **Codex**, and **OpenCode**, it registers the `lemmata-mcp` tools non-destructively (without modifying user-owned `AGENTS.md` or `.agents/hooks.json`).
 - For Claude Code, Cursor, Codex, or OpenCode project-scoped wiring, pass `--scope project --project <path>`.
 - Do **not** overwrite unrelated servers in the client config; `lemmata mcp-install` merges non-destructively.
 
@@ -165,11 +166,11 @@ Keep these constraints in mind when troubleshooting client scopes, upgrades, wor
 
 ### Workspace paths, hooks, and conventions
 
-- Tracked Lemmata project state lives under `lemmata/` (`lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`).
+- Tracked Lemmata project state lives under `lemmata/` (`lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/notes/*.md`, `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`).
 - Disposable and machine-local state lives under gitignored `.lemmata/` (`runs.sqlite`, `kg.sqlite`, `events.jsonl`, `change_history.json`, `kg_curator_state.json`, `proposals/`, `receipts/`, `progress/`, `run-metrics/`, `run-stdout/`, `thumbs/`, `trash/`, advisory locks, and activity or session files).
 - Workspaces use canonical runtime paths for `lemmata/` tracked files, `runs/`, `.lemmata/`, and `.lemmata/trash/`. Overrides of those `paths` fields in `lemmata/config.yaml` fail before the MCP server, browser, curator, or graph engine reads or writes research data, with no automatic migration.
 - `paper_dir`, `notebooks_dir`, and `contracts_dir` (default `lemmata/contracts`) remain configurable publication and layout metadata. Per-verification `VerificationContract.conventions_file` and explicit curator conventions inputs remain supported.
-- In Acpira, `plugins/lemmata/run_hook.py` enforces `beforeEdit` and `afterTurn` directly from packaged `lemmata_core.hooks`. Outside Acpira, agents can run `lemmata hook <before-prompt|before-edit|after-turn|guard-binaries|check-conventions>` and `lemmata track` from the CLI without vendoring `hooks/` into the workspace.
+- In Acpira, `plugins/lemmata/run_hook.py` enforces `beforeEdit` and `afterTurn` directly from packaged `lemmata_core.hooks`. In Antigravity, the installed plugin runs `agy_hooks.py` for safety guards, cold-start briefings, and Lab-Note/milestone curation. Outside those two plugins, agents can run `lemmata hook <before-prompt|before-edit|after-turn|guard-binaries|check-conventions>`, `lemmata track`, `lemmata note`, and `lemmata backtrack` from the CLI without vendoring `hooks/` into the workspace.
 
 ### Diagnostics, activity, and upstream checks
 

@@ -2,18 +2,18 @@
 
 Operational, CLI, MCP, workspace, and customization reference for Lemmata `0.9.0`. For the visual overview and quick start, see [README.md](../README.md).
 
-[Acpira vs standalone MCP](#acpira--vs-code-vs-standalone-mcp) · [Setup paths](#setup-paths-and-manual-mcp-configuration) · [Workspace layout](#workspace-layout-receipts-and-cross-checks) · [CLI reference](#cli-reference) · [MCP server tools](#mcp-server-tools) · [Customize and extend](#customize-and-extend) · [Local development](#local-development-and-figure-regeneration) · [Repository layout](#repository-layout)
+[Host and plugin parity](#host-and-plugin-parity) · [Setup paths](#setup-paths-and-manual-mcp-configuration) · [Workspace layout](#workspace-layout-receipts-and-cross-checks) · [CLI reference](#cli-reference) · [MCP server tools](#mcp-server-tools) · [Customize and extend](#customize-and-extend) · [Local development](#local-development-and-figure-regeneration) · [Repository layout](#repository-layout)
 
-## Acpira + VS Code vs standalone MCP
+## Host and plugin parity
 
-| Capability | [Acpira](https://github.com/hotic/acpira) + VS Code (recommended) | Standalone MCP (Antigravity, Claude Code, Codex, Cursor, OpenCode) |
-|---|---|---|
-| 9+1 `lemmata-mcp` tools (9 local + conditional `cluster_jobs`) and full CLI | Included | Included |
-| Full Lemmata Workbench (VS Code extension or `lemmata view`) | Included | Included |
-| Automatic hooks (`lemmata/BACKTRACKS.md`, binary guard, `NaN` and convention checks) | Automatic via `plugins/lemmata/run_hook.py` (`beforeEdit`, `afterTurn`) and plugin runtime | Wire `lemmata hook` commands manually or call `lemmata-mcp` tools |
-| Background Knowledge Curator and automatic Slurm plot pull-back | Automatic after turns, on run/receipt/Lab-Note milestones, and 2-minute poll | Automatic single-flight debounced `lemmata curate --async` on `lemmata track` / `lemmata hook after-turn` / `lemmata step`, or explicit `lemmata curate` / `lemmata polish-figures` |
-| Structured `@` mentions (`claims`, `studies`, `figures`), active-session quotes, and cross-check triggers | Live `@` autocomplete, composer attachment routing, and `acpira.crosscheck` (`acpira.verify` alias) | Clipboard quote or prompt copy |
-| Acpira plugin helpers | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 compact 320 px sidebar tabs (`Compute`, `Knowledge`) with `Draft` and `Accepted` filters, and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded |
+| Capability | [Acpira](https://github.com/hotic/acpira) + VS Code | Antigravity + VS Code | Standalone MCP (Claude Code, Codex, Cursor, OpenCode) |
+|---|---|---|---|
+| 9+1 `lemmata-mcp` tools (9 local + conditional `cluster_jobs`) and full CLI | Included | Included | Included |
+| Full Lemmata Workbench (VS Code extension or `lemmata view`) | Included | Included | Included |
+| Physics rules, on-demand skills, and safety hooks (binary guard, contracts, conventions, cold-start memory) | Automatic via Acpira plugin (`lemmata mcp-install --client acpira` or `lemmata install-plugins`) | Automatic via Antigravity plugin (`lemmata mcp-install --client antigravity`) | Wire `lemmata hook` commands manually or invoke `lemmata-mcp` and CLI commands directly |
+| Background Knowledge Curator (`lemmata curate`) and figure polish (`lemmata polish-figures`) | Automatic after turns, on run/receipt/Lab-Note milestones, and 2-minute Slurm poll | Automatic on Lab Notes, tracked runs, and session milestones (using Antigravity, Claude Code, or Codex CLI) | Automatic single-flight debounced curation on `lemmata track`, `lemmata note`, `lemmata backtrack`, `lemmata hook after-turn`, and `lemmata step`/`run`, or explicit `lemmata curate` / `lemmata polish-figures` |
+| Structured `@` mentions (`claims`, `studies`, `figures`), active-session quotes, and cross-check triggers | Live `@` autocomplete, composer attachment routing, and `acpira.crosscheck` (`acpira.verify` alias) | Clipboard quote or prompt copy | Clipboard quote or prompt copy |
+| Sidebar UI and slash commands | 3 adaptive statusbar launchers (`VS Code`, `Knowledge Map`, `Compute & Data`), 2 compact 320 px sidebar tabs (`Compute`, `Knowledge`) with `Draft` and `Accepted` filters, and 2 slash commands (`/verify-physics`, `/study-summary`) | Not loaded | Not loaded |
 
 ## Setup paths and manual MCP configuration
 
@@ -80,9 +80,10 @@ When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `
 
 - **Tracked project state (`lemmata/`).** Stores `lemmata/config.yaml`, `lemmata/conventions.yaml`, `lemmata/BACKTRACKS.md`, `lemmata/runs.jsonl`, `lemmata/figures.jsonl`, `lemmata/claims/*.md`, `lemmata/notes/*.md` (Researcher Lab Notes per [ADR 0009](decisions/0009-agent-workflow-role-separation-and-prompt-design.md)), `lemmata/lenses/*.yaml`, `lemmata/receipts/*.json`, `lemmata/views/*.yaml`, and `lemmata/contracts/`.
 - **Gitignored local state (`.lemmata/`).** Stores rebuildable databases and disposable runtime files, including `runs.sqlite`, `kg.sqlite`, `events.jsonl`, `crosschecks.json`, `change_history.json`, `kg_curator_state.json`, `proposals/`, `receipts/`, `rendered_figures/`, `progress/`, `run-metrics/`, `run-stdout/`, `thumbs/`, `trash/`, advisory locks, and activity or session files.
+- **Researcher, Background Curator, and presentation craft.** Live agents stay focused on physics, tracked runs (`lemmata track`), verification (`verify_physics`), Lab Notes (`lemmata note` / `lemmata/notes/*.md`), and dead ends (`lemmata backtrack` / `lemmata/BACKTRACKS.md`). The non-blocking Background Curator (`lemmata curate`) runs read-only on code and data to distill atomic Knowledge Map slides (`lemmata/claims/*.md`) following three-medium presentation synergy and upstream-or-local definition closure ([ADR 0010](decisions/0010-three-medium-presentation-and-definition-closure.md)), while optional `--plot-only` figure polish (`lemmata polish-figures`) checks deterministic plot lints against immutable saved data.
 - **Verification receipt lifecycle.** `verify_physics` writes every check attempt, passing or failing, to gitignored `.lemmata/receipts/`. Attaching a passing, tamper-valid receipt to a claim promotes a copy into tracked `lemmata/receipts/`. `load_workspace_receipts()` reads both directories so newer local failures still block older tracked passes while fresh Git clones retain claim verification evidence.
 - **Canonical claim status, cross-checks, and derived staleness.** Claims use canonical `draft` (`Draft`) and `accepted` (`Accepted`) statuses, while legacy `working`, `proposed`, and `verified` YAML values remain accepted as boundary aliases. Open `question` cards hold planned or running sweeps before promotion to `numeric` or `analytic`. Revision-pinned `ClaimCrosscheck` records live in `.lemmata/crosschecks.json` with `clean` or `discrepancy` outcomes orthogonal to claim status, bound to claim and upstream context revision digests. Downstream staleness (`fresh`, `direct`, `indirect` with `waiting_on` and severity tiers) is computed dynamically at 1 hop without rewriting untouched claim Markdown files.
-- **Packaged hooks and run tracking.** Safety hooks run from packaged `lemmata_core.hooks` modules via `lemmata hook` or, in Acpira, via `plugins/lemmata/run_hook.py` (`beforeEdit` and `afterTurn`). Local simulation scripts stream live progress and capture artifacts through `lemmata track` (`lemmata_runs.track_run`).
+- **Packaged hooks and run tracking.** Safety hooks run from packaged `lemmata_core.hooks` modules via `lemmata hook`, via `plugins/lemmata/run_hook.py` in Acpira, or via `plugins/lemmata/agy_hooks.py` in Antigravity. Local simulation scripts stream live progress and capture artifacts through `lemmata track` (`lemmata_runs.track_run`).
 
 ## CLI reference
 
@@ -90,6 +91,8 @@ When ready to draft a paper, add opt-in Calkit and LaTeX files (`calkit.yaml`, `
 |---|---|
 | `lemmata init <dir>` | Create a physics project (`pyproject.toml`, `.gitignore`, `lemmata/`, `.lemmata/`, `runs/`, `notebooks/`) without creating or modifying `AGENTS.md`, `.agents/hooks.json`, or `hooks/` |
 | `lemmata track [--study name] [--claim ID] [--no-curate] -- <cmd>` | Wrap a local simulation script with live progress in `.lemmata/progress/`, artifact discovery, `METRICS_JSON:` capture, `RunCard` logging, and optional milestone curation |
+| `lemmata note <slug> --title "..." (--body ... \| --body-file ...)` | Write a tracked Lab Note under `lemmata/notes/<slug>.md` and schedule background milestone curation (`--no-curate` to skip) |
+| `lemmata backtrack --title "..." --reason "..." [--regime ...]` | Append a structured negative result entry to `lemmata/BACKTRACKS.md` and optionally schedule curation |
 | `lemmata curate [--async] [--force] [--json]` | Run Graph & Prose Knowledge Curation from `lemmata/notes/`, runs, and receipts (with cross-process single-flight debounce when `--async`) |
 | `lemmata polish-figures [--study S] [--claim C] [--mode off\|on_lint\|always]` | Run Visual-Polish Mode (`Figure Presenter`) strictly via `--plot-only` against immutable saved datasets, guarded by SHA-256 data-immutability verification |
 | `lemmata hook <subcmd>` | Run packaged stdlib safety hooks (`before-prompt`, `before-edit`, `after-turn`, `guard-binaries`, `check-conventions`) |
@@ -219,7 +222,7 @@ uv run --with matplotlib python scripts/capture_doc_screenshots.py
 ├── demos/                      # Completed superconducting-transmon demo workspace
 ├── benchmarks/                 # External physics benchmark A/B adapters, manifests, and sanitized scorecards
 ├── docs/assets/                # Dark and light VS Code screenshots, diagrams, and animated GIF tours
-├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0009)
+├── docs/decisions/             # Append-only Architecture Decision Records (ADRs 0001 through 0010)
 ├── docs/canons/                # Immutable UI/UX, backend harness, agent workflow, and Knowledge Map canons
 ├── docs/study/                 # Historical 117-repository architecture study archive
 ├── evals/                      # Offline and live UI and agent evaluation suite
