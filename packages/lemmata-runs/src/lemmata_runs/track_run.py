@@ -1559,6 +1559,12 @@ def run_tracked(
         raise ValueError(
             f"cancel_grace_seconds must be finite and non-negative, got {cancel_grace_seconds!r}"
         )
+    if max_wall_seconds is not None and (
+        not math.isfinite(max_wall_seconds) or max_wall_seconds <= 0
+    ):
+        raise ValueError(
+            f"max_wall_seconds must be finite and positive, got {max_wall_seconds!r}"
+        )
     grace_s = max(0.05, float(cancel_grace_seconds))
 
     def _forward_signal(signum: int, _frame: Any) -> None:
@@ -1675,7 +1681,6 @@ def run_tracked(
                 while True:
                     if (
                         max_wall_seconds is not None
-                        and max_wall_seconds > 0
                         and interrupted is None
                         and (time.monotonic() - started_mono) >= max_wall_seconds
                     ):
@@ -1823,7 +1828,7 @@ def run_tracked(
                         current["status"] = "failed"
                         current["overall_health"] = "fail"
                     _persist_runcard(ws, current)
-                    if was_cancelled and not current.get("observables"):
+                    if current.get("status") == "cancelled" and not current.get("observables"):
                         print(
                             f"lemmata track: run {safe_id} ended cancelled without observables; "
                             "emit periodic METRICS_JSON lines or save checkpoints before timeout.",

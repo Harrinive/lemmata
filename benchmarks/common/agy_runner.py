@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import selectors
 import signal
 import subprocess
@@ -17,6 +18,7 @@ from typing import Any, cast
 from lemmata_core.agent_runner import default_agy_model, extract_agy_stream_tool_call
 
 DEFAULT_AGY_MODEL = default_agy_model()
+_PRINT_TIMEOUT_REASON_RE = re.compile(r'"reason"\s*:\s*"print_timeout"')
 
 
 @dataclass(frozen=True)
@@ -328,8 +330,8 @@ def run_agy(
     )
     rc = proc.returncode if proc is not None else None
     if not timed_out and (
-        "DEADLINE_EXCEEDED" in stderr_text
-        or '"reason":"print_timeout"' in stderr_text
+        (rc == 3 and "DEADLINE_EXCEEDED" in stderr_text)
+        or bool(_PRINT_TIMEOUT_REASON_RE.search(stderr_text))
         or "print timeout after" in stderr_text
     ):
         timed_out = True

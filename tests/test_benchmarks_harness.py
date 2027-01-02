@@ -694,9 +694,20 @@ def test_openphysics_adapter_honors_check_timeout_above_600s(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize(
+    ("stderr_line", "expect_timed_out", "expect_rc"),
+    [
+        ('AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}\n', True, 124),
+        ('AGY_ERROR: {"reason": "print_timeout"}\n', True, 124),
+        ("warn: upstream RPC returned DEADLINE_EXCEEDED, retried ok\n", False, 0),
+    ],
+)
 def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    stderr_line: str,
+    expect_timed_out: bool,
+    expect_rc: int,
 ) -> None:
     import benchmarks.common.agy_runner as agy_runner_mod
 
@@ -706,7 +717,7 @@ def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
         "sys.stdin.read()\n"
         "sys.stdout.write('{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"partial\"}}\\n')\n"
         "sys.stdout.flush()\n"
-        "sys.stderr.write('AGY_ERROR: {\"status\":\"DEADLINE_EXCEEDED\",\"reason\":\"print_timeout\"}\\n')\n"
+        f"sys.stderr.write({stderr_line!r})\n"
         "sys.stderr.flush()\n"
         "raise SystemExit(0)\n",
         encoding="utf-8",
@@ -718,5 +729,5 @@ def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
 
     monkeypatch.setattr(agy_runner_mod.subprocess, "Popen", _fake_popen)
     res = agy_runner_mod.run_agy("hello", cwd=tmp_path, timeout_s=10.0)
-    assert res.timed_out is True
-    assert res.exit_code == 124
+    assert res.timed_out is expect_timed_out
+    assert res.exit_code == expect_rc

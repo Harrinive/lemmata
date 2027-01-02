@@ -779,5 +779,14 @@ def test_agy_hooks_pre_tool_guards_contracts_and_scientific_binaries(
     assert "hooks" not in lifecycle["PreInvocation"][0]
     assert "pre-invocation" in lifecycle["PreInvocation"][0]["command"]
     # Keep agy_hooks.py compatible with Ubuntu 20.04 system python3 (3.8).
+    import ast
+
     hooks_src = (REPO_ROOT / "plugins" / "lemmata" / "agy_hooks.py").read_text(encoding="utf-8")
-    assert ".is_relative_to(" not in hooks_src
+    tree = ast.parse(hooks_src, feature_version=(3, 8))
+    forbidden_py39_attrs = {"is_relative_to", "removeprefix", "removesuffix"}
+    bad_attrs = [
+        node.attr
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Attribute) and node.attr in forbidden_py39_attrs
+    ]
+    assert bad_attrs == []
