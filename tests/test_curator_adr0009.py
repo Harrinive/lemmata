@@ -1415,3 +1415,138 @@ def test_iteration5_curator_resilience_taxonomy_fallback_cycle_and_cli_entry(
     )
     assert proc.returncode == 0
     assert "RuntimeWarning" not in proc.stderr
+
+
+@pytest.mark.unit
+def test_update_claims_preserves_refuted_status_when_omitted(tmp_path: Path) -> None:
+    from lemmata_cli.scaffolder import init_physics_project
+    from lemmata_kg import KnowledgeGraphEngine, apply_curation_delta
+
+    init_physics_project(tmp_path)
+    eng = KnowledgeGraphEngine(tmp_path)
+    apply_curation_delta(
+        tmp_path,
+        CurationDelta(
+            new_claims=[
+                {
+                    "id": "SEARCH-01",
+                    "kind": "numeric",
+                    "title": "Unrelaxed lattice search finds candidate",
+                    "statement": "Unrelaxed lattice search fails at high strain.",
+                    "status": "refuted",
+                }
+            ]
+        ),
+        engine=eng,
+    )
+    assert eng.get_node("SEARCH-01") is not None
+    assert eng.get_node("SEARCH-01").status == EpistemicStatus.REFUTED  # type: ignore[union-attr]
+
+    apply_curation_delta(
+        tmp_path,
+        CurationDelta(
+            new_claims=[
+                {
+                    "id": "SEARCH-02",
+                    "kind": "numeric",
+                    "title": "Pre-relaxed search improves cluster energies",
+                    "statement": "Pre-relaxation removes tangential strain bias.",
+                }
+            ],
+            update_claims=[
+                {
+                    "id": "SEARCH-01",
+                    "priority": "archived",
+                    "priority_rationale": "Superseded by pre-relaxed search.",
+                    "append_statement": "Superseded by pre-relaxed search.",
+                }
+            ],
+            new_edges=[
+                {"source": "SEARCH-02", "target": "SEARCH-01", "kind": "supersedes"},
+            ],
+        ),
+        engine=eng,
+    )
+    s1 = eng.get_node("SEARCH-01")
+    assert s1 is not None
+    assert s1.status == EpistemicStatus.REFUTED
+    assert s1.priority == ClaimPriority.ARCHIVED
+
+
+@pytest.mark.unit
+def test_curator_backfills_run_provenance_and_multi_note_mentions(tmp_path: Path) -> None:
+    from lemmata_cli.scaffolder import init_physics_project
+    from lemmata_core import RunCard, RunStatus
+    from lemmata_kg import KnowledgeGraphEngine, analyze_knowledge_graph, apply_curation_delta
+    from lemmata_kg.curator import EvidenceBundle
+    from lemmata_kg.notes import discover_lab_notes
+
+    # (a) Single new_runs entry, zero lab_notes, empty artifacts -> grounded via run_id + script
+    ws_run = tmp_path / "ws_run"
+    init_physics_project(ws_run)
+    script = ws_run / "scripts" / "sweep.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("print('ok')\n", encoding="utf-8")
+    run_card = RunCard(
+        run_id="run-1234abcd",
+        name="sweep",
+        status=RunStatus.SUCCESS,
+        source_files=["scripts/sweep.py"],
+        observables={"gap": 1.25},
+    )
+    ev_run = EvidenceBundle(new_runs=[run_card], lab_notes=[])
+    eng_run = KnowledgeGraphEngine(ws_run)
+    apply_curation_delta(
+        ws_run,
+        CurationDelta(
+            new_claims=[
+                {
+                    "id": "NUM-01",
+                    "kind": "numeric",
+                    "title": "Sweep yields finite spectral gap",
+                    "statement": "Computed gap is 1.25.",
+                    "artifacts": [],
+                }
+            ]
+        ),
+        engine=eng_run,
+        evidence=ev_run,
+    )
+    num1 = eng_run.get_node("NUM-01")
+    assert num1 is not None
+    assert any(a.run_id == "run-1234abcd" for a in num1.artifacts)
+    assert any(a.file == "scripts/sweep.py" for a in num1.artifacts)
+    audit_run = analyze_knowledge_graph(ws_run, include_corpus_coverage=False)
+    assert audit_run.ungrounded_claim_ids == []
+
+    # (b) Two lab notes, empty artifacts, statement mentions 02_b.md -> grounded to 02_b.md
+    ws_notes = tmp_path / "ws_notes"
+    init_physics_project(ws_notes)
+    write_lab_note(ws_notes, slug="01_a", title="Note A", body="Preliminary setup details.")
+    write_lab_note(ws_notes, slug="02_b", title="Note B", body="Main convergence result.")
+    notes = discover_lab_notes(ws_notes)
+    assert len(notes) == 2
+    target_name = Path(next(n.path for n in notes if "02_b" in n.path)).name
+    ev_notes = EvidenceBundle(lab_notes=notes, new_runs=[])
+    eng_notes = KnowledgeGraphEngine(ws_notes)
+    apply_curation_delta(
+        ws_notes,
+        CurationDelta(
+            new_claims=[
+                {
+                    "id": "CONV-01",
+                    "kind": "numeric",
+                    "title": "Convergence holds in second study note",
+                    "statement": f"See {target_name} for the converged value.",
+                    "artifacts": [],
+                }
+            ]
+        ),
+        engine=eng_notes,
+        evidence=ev_notes,
+    )
+    conv1 = eng_notes.get_node("CONV-01")
+    assert conv1 is not None
+    assert any(a.file and "02_b" in a.file for a in conv1.artifacts)
+    audit_notes = analyze_knowledge_graph(ws_notes, include_corpus_coverage=False)
+    assert audit_notes.ungrounded_claim_ids == []

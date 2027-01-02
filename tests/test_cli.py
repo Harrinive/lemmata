@@ -651,3 +651,56 @@ def test_cli_version_note_and_backtrack_commands(tmp_path: Path) -> None:
     )
     assert bt4.exit_code == 0, bt4.output
     assert json.loads(bt4.stdout)["id"] == "BT-004"
+
+
+@pytest.mark.unit
+def test_backtrack_cli_accepts_reconsider_alias_and_flexible_regime(tmp_path: Path) -> None:
+    from lemmata_core import load_backtracks
+
+    ws = tmp_path / "bt_flex"
+    runner = CliRunner()
+    init_res = runner.invoke(app, ["init", str(ws)])
+    assert init_res.exit_code == 0, init_res.output
+
+    plain = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--title",
+            "Strained lattice search fails",
+            "--reason",
+            "Tangential stretch biases energies.",
+            "--regime",
+            "unrelaxed lattice strain",
+            "--reconsider-when",
+            "When cutoff > 100",
+            "-w",
+            str(ws),
+            "--no-curate",
+            "--json",
+        ],
+    )
+    assert plain.exit_code == 0, plain.output
+    kv = runner.invoke(
+        app,
+        [
+            "backtrack",
+            "--title",
+            "Coarse shell sweep misses optimum",
+            "--reason",
+            "Incomplete vertex relaxation.",
+            "--regime",
+            "N=1610, rho=14",
+            "-w",
+            str(ws),
+            "--no-curate",
+            "--json",
+        ],
+    )
+    assert kv.exit_code == 0, kv.output
+
+    entries = load_backtracks(ws / "lemmata" / "BACKTRACKS.md")
+    assert len(entries) == 2
+    assert entries[0].reconsider_when == "When cutoff > 100"
+    assert entries[0].regime == {"description": "unrelaxed lattice strain"}
+    assert entries[1].regime == {"N": 1610, "rho": 14}

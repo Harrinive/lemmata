@@ -806,3 +806,49 @@ def test_demo_read_only_payload_and_audit_sanity(five_study_demo: Path) -> None:
     assert audit.total_claims >= 5
     assert audit.has_dependency_cycle is False
     assert len(audit.cluster_counts) >= 2
+
+
+@pytest.mark.unit
+def test_kg_audit_supersedes_aligned_with_dependency_chain_is_acyclic(tmp_path: Path) -> None:
+    note = tmp_path / "note.md"
+    note.write_text("# Detailed physics note\n" + ("content " * 40), encoding="utf-8")
+
+    eng = KnowledgeGraphEngine(tmp_path)
+    specs = (
+        ("BASE-01", ClaimKind.NUMERIC, EpistemicStatus.SUPERSEDED, ClaimPriority.ARCHIVED, "Baseline"),
+        ("GEOM-02", ClaimKind.NUMERIC, EpistemicStatus.ACCEPTED, ClaimPriority.SUPPORTING, "Diagnostics"),
+        ("OBST-02", ClaimKind.ANALYTIC, EpistemicStatus.ACCEPTED, ClaimPriority.SUPPORTING, "Bounds"),
+        ("CERT-02", ClaimKind.NUMERIC, EpistemicStatus.ACCEPTED, ClaimPriority.CORE, "Bounds"),
+    )
+    for cid, kind, status, priority, cluster in specs:
+        eng.upsert_node(
+            ClaimNode(
+                id=cid,
+                kind=kind,
+                title=f"Node {cid}",
+                status=status,
+                priority=priority,
+                priority_rationale="Test rationale" if priority != ClaimPriority.SUPPORTING else "",
+                cluster=cluster,
+                artifacts=[ArtifactRef(file="note.md")],
+            ),
+            actor="agent",
+        )
+    # Dependency flow: BASE-01 -> GEOM-02 -> OBST-02 -> CERT-02
+    eng.add_edge(KnowledgeEdge(source="GEOM-02", target="BASE-01", kind=EdgeKind.DEPENDS_ON))
+    eng.add_edge(KnowledgeEdge(source="GEOM-02", target="OBST-02", kind=EdgeKind.SUPPORTS))
+    eng.add_edge(KnowledgeEdge(source="CERT-02", target="OBST-02", kind=EdgeKind.DEPENDS_ON))
+    # Supersession flow: target -> source (BASE-01 -> CERT-02), aligned with dependency chain
+    eng.add_edge(KnowledgeEdge(source="CERT-02", target="BASE-01", kind=EdgeKind.SUPERSEDES))
+
+    audit = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert audit.causal_cycle_ids == []
+    assert audit.has_dependency_cycle is False
+
+    # Reversing supersedes to BASE-01 --supersedes--> CERT-02 opposes the dependency chain
+    eng.remove_edge("CERT-02", "BASE-01", EdgeKind.SUPERSEDES)
+    eng.add_edge(KnowledgeEdge(source="BASE-01", target="CERT-02", kind=EdgeKind.SUPERSEDES))
+    audit_rev = analyze_knowledge_graph(tmp_path, include_corpus_coverage=False)
+    assert "BASE-01" in audit_rev.causal_cycle_ids
+    assert "CERT-02" in audit_rev.causal_cycle_ids
+    assert audit_rev.has_dependency_cycle is True

@@ -1794,7 +1794,10 @@ def backtrack_cmd(
     ] = None,
     regime: Annotated[
         str | None,
-        typer.Option("--regime", help="Optional JSON object describing the ruled-out parameter regime."),
+        typer.Option(
+            "--regime",
+            help="Optional parameter regime as JSON object, comma/semicolon-separated key=value pairs, or plain text.",
+        ),
     ] = None,
     hypothesis: Annotated[
         str,
@@ -1806,7 +1809,11 @@ def backtrack_cmd(
     ] = None,
     reconsider: Annotated[
         str,
-        typer.Option("--reconsider", help="Optional condition for reconsidering this approach."),
+        typer.Option(
+            "--reconsider",
+            "--reconsider-when",
+            help="Optional condition for reconsidering this approach.",
+        ),
     ] = "",
     workspace: Annotated[
         Path,
@@ -1843,13 +1850,38 @@ def backtrack_cmd(
 
     parsed_regime: dict[str, Any] = {}
     if regime is not None and regime.strip():
+        raw_text = regime.strip()
+        parsed_json: Any = None
+        json_ok = False
         try:
-            raw_regime = json.loads(regime)
-        except json.JSONDecodeError as exc:
-            raise typer.BadParameter(f"Invalid JSON for --regime: {exc}", param_hint="--regime") from exc
-        if not isinstance(raw_regime, dict):
-            raise typer.BadParameter("--regime must be a JSON object.", param_hint="--regime")
-        parsed_regime = raw_regime
+            parsed_json = json.loads(raw_text)
+            json_ok = True
+        except json.JSONDecodeError:
+            pass
+        if json_ok and isinstance(parsed_json, dict):
+            parsed_regime = parsed_json
+        elif json_ok:
+            parsed_regime = {"description": raw_text}
+        else:
+            parts = [p.strip() for p in re.split(r"[,;]", raw_text) if p.strip()]
+            if parts and all("=" in p and p.split("=", 1)[0].strip() for p in parts):
+                for part in parts:
+                    k_raw, v_raw = part.split("=", 1)
+                    k = k_raw.strip()
+                    v = v_raw.strip()
+                    v_lower = v.lower()
+                    if v_lower == "true":
+                        parsed_regime[k] = True
+                    elif v_lower == "false":
+                        parsed_regime[k] = False
+                    elif re.fullmatch(r"[+-]?\d+", v):
+                        parsed_regime[k] = int(v)
+                    elif re.fullmatch(r"[+-]?(?:\d+\.\d*|\.\d+)(?:[eE][+-]?\d+)?|[+-]?\d+[eE][+-]?\d+", v):
+                        parsed_regime[k] = float(v)
+                    else:
+                        parsed_regime[k] = v
+            else:
+                parsed_regime = {"description": raw_text}
 
     ws = workspace.expanduser().resolve()
     if not ws.is_dir():
