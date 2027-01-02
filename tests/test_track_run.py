@@ -1017,8 +1017,8 @@ def test_track_run_max_wall_seconds_cancels_and_warns_without_observables(
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("bad_wall", [-1.0, 0.0, float("nan"), float("inf")])
-def test_track_run_rejects_invalid_max_wall_seconds(tmp_path: Path, bad_wall: float) -> None:
+@pytest.mark.parametrize("bad_wall", [-1.0, 0.0, float("nan"), float("inf"), True])
+def test_track_run_rejects_invalid_max_wall_seconds(tmp_path: Path, bad_wall: Any) -> None:
     script = tmp_path / "noop.py"
     script.write_text("print('ok')\n", encoding="utf-8")
     with pytest.raises(ValueError, match="max_wall_seconds"):
@@ -1050,11 +1050,42 @@ def test_track_run_max_wall_seconds_no_false_cancel_warning_when_child_exits_zer
         study="Graceful Exit",
         trigger_curate=False,
         cancel_grace_seconds=0.5,
-        max_wall_seconds=0.3,
+        max_wall_seconds=0.6,
     )
     assert rc == 0
     card = LemmataRunStore(tmp_path).get_run("run-graceful")
     assert card is not None and card.status == RunStatus.SUCCESS
+    assert "cancelled without observables" not in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_track_run_max_wall_seconds_with_observables_suppresses_empty_cancel_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import signal
+
+    script = tmp_path / "obs_then_sleep.py"
+    script.write_text(
+        "import time\n"
+        'print(\'METRICS_JSON: {"gap": 0.42}\', flush=True)\n'
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    rc = track_run_mod.run_tracked(
+        "run-wallcap-obs",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Wallcap With Obs",
+        trigger_curate=False,
+        cancel_grace_seconds=0.3,
+        max_wall_seconds=0.6,
+    )
+    assert rc == -signal.SIGTERM
+    card = LemmataRunStore(tmp_path).get_run("run-wallcap-obs")
+    assert card is not None
+    assert card.status == RunStatus.CANCELLED
+    assert card.observables.get("gap") == 0.42
     assert "cancelled without observables" not in capsys.readouterr().err
 
 
@@ -1076,7 +1107,7 @@ def test_track_run_max_wall_seconds_escalates_to_sigkill_for_stubborn_child(tmp_
         study="Stubborn Wallcap",
         trigger_curate=False,
         cancel_grace_seconds=0.3,
-        max_wall_seconds=0.3,
+        max_wall_seconds=0.6,
     )
     assert rc == -signal.SIGTERM
     card = LemmataRunStore(tmp_path).get_run("run-stubborn-wall")

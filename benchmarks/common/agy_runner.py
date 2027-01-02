@@ -18,7 +18,8 @@ from typing import Any, cast
 from lemmata_core.agent_runner import default_agy_model, extract_agy_stream_tool_call
 
 DEFAULT_AGY_MODEL = default_agy_model()
-_PRINT_TIMEOUT_REASON_RE = re.compile(r'"reason"\s*:\s*"print_timeout"')
+_PRINT_TIMEOUT_REASON_RE = re.compile(r'(?m)^AGY_ERROR:.*"reason"\s*:\s*"print_timeout"')
+_PRINT_TIMEOUT_AFTER_RE = re.compile(r"(?m)^\[agy\]\s+print timeout after\b")
 
 
 @dataclass(frozen=True)
@@ -34,6 +35,7 @@ class AgyRunResult:
     conversation_id: str | None = None
     reported_model: str | None = None
     status: str | None = None
+    finished_reason: str | None = None
     num_turns: int | None = None
     reported_duration_seconds: float | None = None
     usage: dict[str, int] = field(default_factory=dict)
@@ -104,6 +106,7 @@ def parse_agy_stream_json(raw_stdout: str) -> dict[str, Any]:
     conversation_id: str | None = None
     reported_model: str | None = None
     status: str | None = None
+    finished_reason: str | None = None
     num_turns: int | None = None
     reported_duration_s: float | None = None
     usage: dict[str, int] = {}
@@ -161,6 +164,8 @@ def parse_agy_stream_json(raw_stdout: str) -> dict[str, Any]:
                     conversation_id = res_obj["conversation_id"]
                 if isinstance(res_obj.get("status"), str):
                     status = res_obj["status"]
+                if isinstance(res_obj.get("finished_reason"), str):
+                    finished_reason = res_obj["finished_reason"]
                 if isinstance(res_obj.get("response"), str) and res_obj["response"].strip():
                     final_response = res_obj["response"]
                 if isinstance(res_obj.get("num_turns"), int):
@@ -186,6 +191,7 @@ def parse_agy_stream_json(raw_stdout: str) -> dict[str, Any]:
         "conversation_id": conversation_id,
         "reported_model": reported_model,
         "status": status,
+        "finished_reason": finished_reason,
         "num_turns": num_turns,
         "reported_duration_seconds": reported_duration_s,
         "usage": usage,
@@ -331,8 +337,9 @@ def run_agy(
     rc = proc.returncode if proc is not None else None
     if not timed_out and (
         (rc == 3 and "DEADLINE_EXCEEDED" in stderr_text)
+        or parsed.get("finished_reason") == "print_timeout"
         or bool(_PRINT_TIMEOUT_REASON_RE.search(stderr_text))
-        or "print timeout after" in stderr_text
+        or bool(_PRINT_TIMEOUT_AFTER_RE.search(stderr_text))
     ):
         timed_out = True
     exit_code = 124 if (timed_out and rc != 3) else (rc if rc is not None else 1)

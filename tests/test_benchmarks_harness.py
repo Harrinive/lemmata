@@ -695,31 +695,73 @@ def test_openphysics_adapter_honors_check_timeout_above_600s(
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("stderr_line", "expect_timed_out", "expect_rc"),
+    ("stdout_result", "stderr_line", "child_rc", "expect_timed_out", "expect_rc"),
     [
-        ('AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}\n', True, 124),
-        ('AGY_ERROR: {"reason": "print_timeout"}\n', True, 124),
-        ("warn: upstream RPC returned DEADLINE_EXCEEDED, retried ok\n", False, 0),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            'AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}\n',
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            'AGY_ERROR: {"reason": "print_timeout"}\n',
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            "[agy] print timeout after 10s; stopping stream\n",
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "finished_reason": "print_timeout", "response": "partial"},
+            "",
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "ERROR", "response": ""},
+            "DEADLINE_EXCEEDED\n",
+            3,
+            True,
+            3,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            "warn: upstream RPC returned DEADLINE_EXCEEDED, retried ok\n",
+            0,
+            False,
+            0,
+        ),
     ],
 )
 def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    stdout_result: dict[str, Any],
     stderr_line: str,
+    child_rc: int,
     expect_timed_out: bool,
     expect_rc: int,
 ) -> None:
     import benchmarks.common.agy_runner as agy_runner_mod
 
+    stdout_line = json.dumps({"event": "result", "result": stdout_result}) + "\n"
     script = tmp_path / "fake_agy.py"
     script.write_text(
         "import sys\n"
         "sys.stdin.read()\n"
-        "sys.stdout.write('{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"partial\"}}\\n')\n"
+        f"sys.stdout.write({stdout_line!r})\n"
         "sys.stdout.flush()\n"
         f"sys.stderr.write({stderr_line!r})\n"
         "sys.stderr.flush()\n"
-        "raise SystemExit(0)\n",
+        f"raise SystemExit({child_rc})\n",
         encoding="utf-8",
     )
     orig_popen = subprocess.Popen

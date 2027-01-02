@@ -1560,7 +1560,9 @@ def run_tracked(
             f"cancel_grace_seconds must be finite and non-negative, got {cancel_grace_seconds!r}"
         )
     if max_wall_seconds is not None and (
-        not math.isfinite(max_wall_seconds) or max_wall_seconds <= 0
+        isinstance(max_wall_seconds, bool)
+        or not math.isfinite(max_wall_seconds)
+        or max_wall_seconds <= 0
     ):
         raise ValueError(
             f"max_wall_seconds must be finite and positive, got {max_wall_seconds!r}"
@@ -1664,6 +1666,11 @@ def run_tracked(
                     start_new_session=(os.name == "posix"),
                     preexec_fn=_make_linux_pdeathsig_preexec(),
                 )
+                wall_deadline = (
+                    time.monotonic() + float(max_wall_seconds)
+                    if max_wall_seconds is not None
+                    else None
+                )
                 if interrupted is not None:
                     _forward_signal(interrupted, None)
 
@@ -1679,13 +1686,13 @@ def run_tracked(
                 t_hb.start()
 
                 while True:
-                    if (
-                        max_wall_seconds is not None
-                        and interrupted is None
-                        and (time.monotonic() - started_mono) >= max_wall_seconds
-                    ):
-                        _forward_signal(signal.SIGTERM, None)
                     wait_slice = 0.2
+                    if wall_deadline is not None and interrupted is None and proc.poll() is None:
+                        wall_rem = wall_deadline - time.monotonic()
+                        if wall_rem <= 0:
+                            _forward_signal(signal.SIGTERM, None)
+                        else:
+                            wait_slice = min(wait_slice, max(0.01, wall_rem))
                     if interrupted is not None and not escalated:
                         base_t = interrupted_at if interrupted_at is not None else time.monotonic()
                         remaining = (base_t + grace_s) - time.monotonic()
