@@ -16,6 +16,7 @@ import tempfile
 import time
 from collections.abc import Callable, Mapping, Sequence
 from datetime import UTC, datetime
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Any, TypeVar
 
@@ -51,7 +52,12 @@ from lemmata_core.models import (
     select_claim_receipt,
     select_verification_receipt,
 )
-from lemmata_core.paths import file_lock, is_pyvenv_dir, resolve_workspace_file
+from lemmata_core.paths import (
+    PYTHON_ENV_DIR_NAMES,
+    file_lock,
+    is_third_party_python_dir,
+    resolve_workspace_file,
+)
 from lemmata_core.runs import RunCard, RunStatus
 from lemmata_core.text_sanitize import (
     normalize_double_escaped_latex,
@@ -98,15 +104,10 @@ _FIGURE_SUFFIXES = frozenset({".png", ".svg", ".pdf"})
 _IGNORED_SCAN_DIRS = frozenset(
     {
         ".git",
-        ".venv",
-        "venv",
-        "site-packages",
-        "dist-packages",
-        "pydeps",
+        *PYTHON_ENV_DIR_NAMES,
         LEMMATA_DIR,
         LOCAL_STATE_DIR,
         "node_modules",
-        "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
@@ -683,7 +684,7 @@ def _discover_workspace_figures(project_root: Path) -> dict[str, float]:
             for d in dirnames
             if d not in _IGNORED_SCAN_DIRS
             and not d.startswith(".")
-            and not is_pyvenv_dir(base / d)
+            and not is_third_party_python_dir(base / d)
         )
         for fname in sorted(filenames):
             suffix = Path(fname).suffix.lower()
@@ -1953,27 +1954,64 @@ def _has_passing_receipt_grounding(
     return select_claim_receipt(root, artifacts, receipt_id=proposal.receipt_id) is not None
 
 
+_STRICT_NUMERIC_STR_RE = re.compile(r"^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
 def _canonical_regime_key(key: str) -> str:
     return re.sub(r"[\s_-]+", "_", key.strip().lower())
 
 
-def _is_real_number(val: Any) -> bool:
-    return isinstance(val, (int, float)) and not isinstance(val, bool)
+def _parse_regime_number(val: Any) -> Decimal | float | None:
+    if isinstance(val, bool):
+        return None
+    if isinstance(val, int):
+        return Decimal(val)
+    if isinstance(val, float):
+        if math.isnan(val) or math.isinf(val):
+            return val
+        return Decimal(str(val))
+    if isinstance(val, str):
+        stripped = val.strip()
+        if _STRICT_NUMERIC_STR_RE.fullmatch(stripped):
+            try:
+                return Decimal(stripped)
+            except InvalidOperation:
+                return None
+    return None
 
 
 def _regime_values_equal(va: Any, vb: Any) -> bool:
-    if _is_real_number(va) and _is_real_number(vb):
-        if isinstance(va, float) and isinstance(vb, float) and math.isnan(va) and math.isnan(vb):
-            return True
-        return bool(va == vb)
-    return str(va).strip().lower() == str(vb).strip().lower()
+    if isinstance(va, Mapping) and isinstance(vb, Mapping):
+        ca = {_canonical_regime_key(str(k)): v for k, v in va.items()}
+        cb = {_canonical_regime_key(str(k)): v for k, v in vb.items()}
+        return ca.keys() == cb.keys() and all(_regime_values_equal(ca[k], cb[k]) for k in ca)
+    if isinstance(va, (list, tuple)) and isinstance(vb, (list, tuple)):
+        return len(va) == len(vb) and all(_regime_values_equal(x, y) for x, y in zip(va, vb, strict=True))
+    if isinstance(va, bool) or isinstance(vb, bool):
+        if isinstance(va, bool) and isinstance(vb, bool):
+            return va is vb
+        other = vb if isinstance(va, bool) else va
+        flag = va if isinstance(va, bool) else vb
+        return isinstance(other, str) and other.strip().lower() == str(flag).lower()
+    num_a = _parse_regime_number(va)
+    num_b = _parse_regime_number(vb)
+    if num_a is not None or num_b is not None:
+        if num_a is None or num_b is None:
+            return False
+        if isinstance(num_a, float) or isinstance(num_b, float):
+            if isinstance(num_a, float) and isinstance(num_b, float) and math.isnan(num_a) and math.isnan(num_b):
+                return True
+            return bool(num_a == num_b)
+        return num_a == num_b
+    if va is None or vb is None:
+        return va is None and vb is None
+    return re.sub(r"\s+", " ", str(va).strip()).lower() == re.sub(r"\s+", " ", str(vb).strip()).lower()
 
 
 def _regimes_conflict(
     regime_a: Mapping[str, Any],
     regime_b: Mapping[str, Any],
 ) -> bool:
-    """Return True when two normalized regimes share a canonical key with conflicting values."""
     norm_a = normalize_regime_values(dict(regime_a))
     norm_b = normalize_regime_values(dict(regime_b))
     by_canon_a: dict[str, list[Any]] = {}

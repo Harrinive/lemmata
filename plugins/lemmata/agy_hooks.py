@@ -33,6 +33,15 @@ try:
 except ImportError:
     _fcntl = None
 
+
+def _is_relative_to(path: Path, root: Path) -> bool:
+    """Python 3.8-compatible replacement for `Path.is_relative_to`."""
+    try:
+        path.relative_to(root)
+        return True
+    except ValueError:
+        return False
+
 MILESTONE_BUCKETS: tuple[int, ...] = (18, 48)
 MILESTONE_WALL_SECONDS: dict[int, float] = {18: 900.0, 48: 1800.0}
 _NOTE_TRIGGER_TOOLS = frozenset(
@@ -535,7 +544,7 @@ def _has_nonempty_markdown_under(directory: Path, ws: Path, *, ignore_readme: bo
             if not _has_nonempty_regular_file(fpath):
                 continue
             try:
-                if fpath.resolve().is_relative_to(ws):
+                if _is_relative_to(fpath.resolve(), ws):
                     return True
             except OSError:
                 continue
@@ -602,7 +611,7 @@ def _count_backtracks_entries(bt_path: Path, ws: Path) -> int:
         return 0
     try:
         resolved = bt_path.resolve()
-        if not resolved.is_relative_to(ws):
+        if not _is_relative_to(resolved, ws):
             return 0
         raw = resolved.read_text(encoding="utf-8", errors="ignore")
     except OSError:
@@ -685,7 +694,7 @@ def _list_workspace_notes(notes_dir: Path, ws: Path) -> list[str]:
             if not _has_nonempty_regular_file(fpath):
                 continue
             try:
-                if fpath.resolve().is_relative_to(ws):
+                if _is_relative_to(fpath.resolve(), ws):
                     found.append(fpath.relative_to(notes_dir).as_posix())
             except OSError:
                 continue
@@ -700,7 +709,7 @@ def _build_cold_start_briefing(ws: Path) -> str | None:
             if p.name.startswith(".") or not _has_nonempty_regular_file(p):
                 continue
             try:
-                if p.resolve().is_relative_to(ws):
+                if _is_relative_to(p.resolve(), ws):
                     claim_paths.append(p)
             except OSError:
                 continue

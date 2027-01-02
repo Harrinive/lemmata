@@ -2864,22 +2864,28 @@ def test_pr13_conservative_presentation_validators_number_soup_shorthand_and_dup
 
 
 @pytest.mark.unit
-def test_organizer_skips_vendor_venv_pydeps_and_pyvenv_cfg_dirs(tmp_path: Path) -> None:
-    from lemmata_kg.organizer import scan_research_corpus
+def test_organizer_skips_third_party_python_venv_and_dist_info_dirs(tmp_path: Path) -> None:
+    from lemmata_kg.organizer import _workspace_has_renderable_figures, scan_research_corpus
 
-    (tmp_path / "figs").mkdir()
-    (tmp_path / "figs" / "main.png").write_bytes(b"png")
+    only_venv = tmp_path / "only_venv"
     for bad in (
-        tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
-        tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
-        tmp_path / "scratch" / "dist-packages" / "pkg" / "icon.png",
-        tmp_path / "scratch" / "myvenv" / "share" / "icon.png",
+        only_venv / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
+        only_venv / "scratch" / "pydeps" / "scipy" / "dots.png",
+        only_venv / "scratch" / "dist-packages" / "pkg" / "icon.png",
+        only_venv / "scratch" / "myvenv" / "share" / "icon.png",
     ):
         bad.parent.mkdir(parents=True, exist_ok=True)
         bad.write_bytes(b"png")
-    (tmp_path / "scratch" / "myvenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (only_venv / "scratch" / "pydeps" / "scipy-1.14.0.dist-info").mkdir(parents=True)
+    (only_venv / "scratch" / "myvenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
 
-    survey = scan_research_corpus(tmp_path)
+    assert _workspace_has_renderable_figures(only_venv) is False
+
+    (only_venv / "figs").mkdir()
+    (only_venv / "figs" / "main.png").write_bytes(b"png")
+    assert _workspace_has_renderable_figures(only_venv) is True
+
+    survey = scan_research_corpus(only_venv)
     all_files = [
         f
         for fam in survey.families

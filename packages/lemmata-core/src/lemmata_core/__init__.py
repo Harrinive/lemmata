@@ -122,7 +122,15 @@ from lemmata_core.models import (
     parse_claim_status,
     promote_receipt_to_tracked,
 )
-from lemmata_core.paths import file_lock, is_standalone_tex_figure, resolve_workspace_file
+from lemmata_core.paths import (
+    PYTHON_ENV_DIR_NAMES,
+    file_lock,
+    is_in_third_party_python_tree,
+    is_pyvenv_dir,
+    is_standalone_tex_figure,
+    is_third_party_python_dir,
+    resolve_workspace_file,
+)
 from lemmata_core.protocols import (
     CleanupOracleAdapter,
     Hdf5SliceAdapter,
@@ -332,6 +340,10 @@ __all__ = [
     "is_scientific_binary",
     "is_standalone_tex_figure",
     "is_tracked_receipt_path",
+    "PYTHON_ENV_DIR_NAMES",
+    "is_in_third_party_python_tree",
+    "is_pyvenv_dir",
+    "is_third_party_python_dir",
     "load_backtracks",
     "load_conventions",
     "load_lemmata_config",

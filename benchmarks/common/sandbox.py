@@ -24,7 +24,7 @@ from lemmata_core import (
     save_lemmata_config,
     workspace_config_path,
 )
-from lemmata_core.paths import is_pyvenv_dir
+from lemmata_core.paths import PYTHON_ENV_DIR_NAMES, is_third_party_python_dir
 
 ArmName = Literal["baseline", "lemmata"]
 
@@ -36,12 +36,9 @@ _IGNORED_WALK_PARTS = frozenset(
         ".lemmata",
         ".git",
         ".agents",
-        ".venv",
-        "venv",
-        "site-packages",
-        "dist-packages",
+        "node_modules",
         "pydeps",
-        "__pycache__",
+        *PYTHON_ENV_DIR_NAMES,
     }
 )
 
@@ -126,11 +123,16 @@ def discover_workspace_figures(workspace_dir: Path) -> list[str]:
         dirnames[:] = sorted(
             d
             for d in dirnames
-            if d not in _IGNORED_WALK_PARTS and not is_pyvenv_dir(base / d)
+            if d not in _IGNORED_WALK_PARTS and not is_third_party_python_dir(base / d)
         )
         for fname in sorted(filenames):
             fp = base / fname
-            if fp.suffix.lower() not in FIGURE_SUFFIXES or not fp.is_file():
+            if fp.suffix.lower() not in FIGURE_SUFFIXES:
+                continue
+            try:
+                if not fp.is_file():
+                    continue
+            except OSError:
                 continue
             found.append(fp.relative_to(root).as_posix())
     found.sort()
@@ -468,11 +470,31 @@ def collect_lemmata_telemetry(workspace_dir: Path, *, include_audit: bool = Fals
         try:
             from lemmata_verify.plot_lint import lint_workspace_figures
 
-            plot_scripts = [
-                p.relative_to(workspace_dir).as_posix()
-                for p in sorted(workspace_dir.rglob("*.py"))
-                if not any(part in _IGNORED_WALK_PARTS for part in p.relative_to(workspace_dir).parts)
-            ][:40]
+            plot_scripts: list[str] = []
+            ws_resolved = workspace_dir.resolve()
+            for dirpath, dirnames, filenames in os.walk(ws_resolved):
+                base = Path(dirpath)
+                dirnames[:] = sorted(
+                    d
+                    for d in dirnames
+                    if d not in _IGNORED_WALK_PARTS
+                    and not d.startswith(".")
+                    and not is_third_party_python_dir(base / d)
+                )
+                for fname in sorted(filenames):
+                    if not fname.endswith(".py"):
+                        continue
+                    fp = base / fname
+                    try:
+                        if fp.is_symlink() or not fp.is_file():
+                            continue
+                    except OSError:
+                        continue
+                    plot_scripts.append(fp.relative_to(ws_resolved).as_posix())
+                    if len(plot_scripts) >= 40:
+                        break
+                if len(plot_scripts) >= 40:
+                    break
             captioned = _captioned_figures_from_registry(figs_jsonl) | claim_captioned
             uncaptioned = [f for f in figures_on_disk if f not in captioned]
             lints = lint_workspace_figures(

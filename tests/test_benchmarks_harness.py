@@ -694,18 +694,113 @@ def test_openphysics_adapter_honors_check_timeout_above_600s(
 
 
 @pytest.mark.unit
-def test_discover_workspace_figures_ignores_vendor_and_pyvenv_dirs(tmp_path: Path) -> None:
-    from benchmarks.common.sandbox import discover_workspace_figures
+@pytest.mark.parametrize(
+    ("stdout_result", "stderr_line", "child_rc", "expect_timed_out", "expect_rc"),
+    [
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            'AGY_ERROR: {"status":"DEADLINE_EXCEEDED","reason":"print_timeout"}\n',
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            'AGY_ERROR: {"reason": "print_timeout"}\n',
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            "[agy] print timeout after 10s; stopping stream\n",
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "SUCCESS", "finished_reason": "print_timeout", "response": "partial"},
+            "",
+            0,
+            True,
+            124,
+        ),
+        (
+            {"status": "ERROR", "response": ""},
+            "DEADLINE_EXCEEDED\n",
+            3,
+            True,
+            3,
+        ),
+        (
+            {"status": "SUCCESS", "response": "partial"},
+            "warn: upstream RPC returned DEADLINE_EXCEEDED, retried ok\n",
+            0,
+            False,
+            0,
+        ),
+    ],
+)
+def test_run_agy_detects_stream_json_print_timeout_even_when_exit_zero(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    stdout_result: dict[str, Any],
+    stderr_line: str,
+    child_rc: int,
+    expect_timed_out: bool,
+    expect_rc: int,
+) -> None:
+    import benchmarks.common.agy_runner as agy_runner_mod
+
+    stdout_line = json.dumps({"event": "result", "result": stdout_result}) + "\n"
+    script = tmp_path / "fake_agy.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stdin.read()\n"
+        f"sys.stdout.write({stdout_line!r})\n"
+        "sys.stdout.flush()\n"
+        f"sys.stderr.write({stderr_line!r})\n"
+        "sys.stderr.flush()\n"
+        f"raise SystemExit({child_rc})\n",
+        encoding="utf-8",
+    )
+    orig_popen = subprocess.Popen
+
+    def _fake_popen(argv: list[str], **kwargs: Any) -> subprocess.Popen[bytes]:
+        return orig_popen([sys.executable, str(script)], **kwargs)
+
+    monkeypatch.setattr(agy_runner_mod.subprocess, "Popen", _fake_popen)
+    res = agy_runner_mod.run_agy("hello", cwd=tmp_path, timeout_s=10.0)
+    assert res.timed_out is expect_timed_out
+    assert res.exit_code == expect_rc
+
+
+@pytest.mark.unit
+def test_discover_workspace_figures_and_telemetry_ignore_third_party_python_dirs(
+    tmp_path: Path,
+) -> None:
+    from benchmarks.common.sandbox import collect_lemmata_telemetry, discover_workspace_figures
 
     (tmp_path / "figs").mkdir()
     (tmp_path / "figs" / "signal.png").write_bytes(b"png")
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / "scripts" / "plot_signal.py").write_text("print('ok')\n", encoding="utf-8")
     for bad in (
         tmp_path / "scratch" / "venv" / "lib" / "site-packages" / "scipy" / "dots.png",
         tmp_path / "scratch" / "pydeps" / "scipy" / "dots.png",
+        tmp_path / "scratch" / "deps" / "numpy" / "icon.png",
         tmp_path / "scratch" / "dist-packages" / "pkg" / "icon.png",
         tmp_path / "scratch" / "alt_env" / "dots.png",
     ):
         bad.parent.mkdir(parents=True, exist_ok=True)
         bad.write_bytes(b"png")
+    (tmp_path / "scratch" / "deps" / "numpy-2.1.0.dist-info").mkdir(parents=True)
     (tmp_path / "scratch" / "alt_env" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
+    (tmp_path / "scratch" / "alt_env" / "plot_vendor.py").write_text(
+        "import matplotlib.pyplot as plt\nplt.plot([1, 2])\nplt.savefig('dots.png')\n",
+        encoding="utf-8",
+    )
     assert discover_workspace_figures(tmp_path) == ["figs/signal.png"]
+    telemetry = collect_lemmata_telemetry(tmp_path, include_audit=True)
+    findings = telemetry.get("plot_lint", {}).get("findings", [])
+    assert all("alt_env" not in str(f.get("file", "")) for f in findings)

@@ -91,6 +91,9 @@ _SCAN_SKIP_DIRS = frozenset(
     {
         ".git",
         ".venv",
+        "venv",
+        "site-packages",
+        "dist-packages",
         ".agents",
         ".lemmata",
         "lemmata",
@@ -101,6 +104,27 @@ _SCAN_SKIP_DIRS = frozenset(
         ".ruff_cache",
     }
 )
+_PYTHON_MANIFESTS = frozenset({"pyproject.toml", "setup.py", "setup.cfg"})
+
+
+def _is_third_party_python_dir(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return False
+        has_dist_info = False
+        has_manifest = False
+        with os.scandir(path) as entries:
+            for entry in entries:
+                name = entry.name
+                if name == "pyvenv.cfg" and entry.is_file(follow_symlinks=False):
+                    return True
+                if name.endswith(".dist-info") and entry.is_dir(follow_symlinks=False):
+                    has_dist_info = True
+                elif name in _PYTHON_MANIFESTS and entry.is_file(follow_symlinks=False):
+                    has_manifest = True
+        return has_dist_info and not has_manifest
+    except OSError:
+        return False
 
 _RUNS_SCHEMA_SQL = """
 CREATE TABLE IF NOT EXISTS runs (
@@ -881,12 +905,14 @@ def _snapshot_artifact_mtimes(ws: Path) -> dict[str, tuple[int, int, int]]:
     ws_res = ws.resolve()
     snap: dict[str, tuple[int, int, int]] = {}
     for dirpath, dirnames, filenames in os.walk(ws_res, followlinks=False):
+        base = Path(dirpath)
         dirnames[:] = [
             d
             for d in dirnames
-            if d not in _SCAN_SKIP_DIRS and not d.startswith(".")
+            if d not in _SCAN_SKIP_DIRS
+            and not d.startswith(".")
+            and not _is_third_party_python_dir(base / d)
         ]
-        base = Path(dirpath)
         for fname in filenames:
             suffix = Path(fname).suffix.lower()
             if suffix not in _TRACKED_ARTIFACT_EXTS:
@@ -1430,6 +1456,7 @@ def run_tracked(
     auto_register: bool | None = None,
     trigger_curate: bool = True,
     cancel_grace_seconds: float = 3.0,
+    max_wall_seconds: float | None = None,
 ) -> int:
     """Execute `cmd` while tracking live progress and auto-completing the `RunCard` on exit.
 
@@ -1558,6 +1585,14 @@ def run_tracked(
         raise ValueError(
             f"cancel_grace_seconds must be finite and non-negative, got {cancel_grace_seconds!r}"
         )
+    if max_wall_seconds is not None and (
+        isinstance(max_wall_seconds, bool)
+        or not math.isfinite(max_wall_seconds)
+        or max_wall_seconds <= 0
+    ):
+        raise ValueError(
+            f"max_wall_seconds must be finite and positive, got {max_wall_seconds!r}"
+        )
     grace_s = max(0.05, float(cancel_grace_seconds))
 
     def _forward_signal(signum: int, _frame: Any) -> None:
@@ -1657,6 +1692,11 @@ def run_tracked(
                     start_new_session=(os.name == "posix"),
                     preexec_fn=_make_linux_pdeathsig_preexec(),
                 )
+                wall_deadline = (
+                    time.monotonic() + float(max_wall_seconds)
+                    if max_wall_seconds is not None
+                    else None
+                )
                 if interrupted is not None:
                     _forward_signal(interrupted, None)
 
@@ -1673,6 +1713,12 @@ def run_tracked(
 
                 while True:
                     wait_slice = 0.2
+                    if wall_deadline is not None and interrupted is None and proc.poll() is None:
+                        wall_rem = wall_deadline - time.monotonic()
+                        if wall_rem <= 0:
+                            _forward_signal(signal.SIGTERM, None)
+                        else:
+                            wait_slice = min(wait_slice, max(0.01, wall_rem))
                     if interrupted is not None and not escalated:
                         base_t = interrupted_at if interrupted_at is not None else time.monotonic()
                         remaining = (base_t + grace_s) - time.monotonic()
@@ -1815,6 +1861,13 @@ def run_tracked(
                         current["status"] = "failed"
                         current["overall_health"] = "fail"
                     _persist_runcard(ws, current)
+                    if current.get("status") == "cancelled" and not current.get("observables"):
+                        print(
+                            f"lemmata track: run {safe_id} ended cancelled without observables; "
+                            "emit periodic METRICS_JSON lines or save checkpoints before timeout.",
+                            file=sys.stderr,
+                            flush=True,
+                        )
                     if trigger_curate and (
                         rc == 0
                         or (
@@ -1890,6 +1943,12 @@ def _build_arg_parser(*, include_command: bool) -> argparse.ArgumentParser:
         action="store_true",
         help="Skip triggering background milestone curation when this run finishes",
     )
+    parser.add_argument(
+        "--max-wall-seconds",
+        type=float,
+        default=None,
+        help="Optional wall-clock timeout in seconds; terminates the process group cleanly on expiry",
+    )
     if include_command:
         parser.add_argument(
             "command",
@@ -1928,6 +1987,7 @@ def main(argv: list[str] | None = None) -> int:
             observables=obs or None,
             scientific_intent=args.scientific_intent or "",
             trigger_curate=not bool(args.no_curate),
+            max_wall_seconds=args.max_wall_seconds,
         )
         return 128 - rc if rc < 0 else rc
     except ValueError as exc:

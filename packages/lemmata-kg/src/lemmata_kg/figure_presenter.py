@@ -25,7 +25,11 @@ from lemmata_core import (
     run_agent_subprocess,
     workspace_config_path,
 )
-from lemmata_core.paths import is_pyvenv_dir
+from lemmata_core.paths import (
+    PYTHON_ENV_DIR_NAMES,
+    is_in_third_party_python_tree,
+    is_third_party_python_dir,
+)
 from lemmata_verify.plot_lint import PlotLintFinding, lint_workspace_figures
 from pydantic import BaseModel, Field
 
@@ -44,14 +48,9 @@ _UNATTACHED_DISK_FIGURE_SUFFIXES = frozenset({".png", ".svg", ".jpg", ".jpeg", "
 _IGNORED_DIRS = frozenset(
     {
         ".git",
-        ".venv",
-        "venv",
-        "site-packages",
-        "dist-packages",
-        "pydeps",
+        *PYTHON_ENV_DIR_NAMES,
         ".lemmata",
         "node_modules",
-        "__pycache__",
         ".mypy_cache",
         ".pytest_cache",
         ".ruff_cache",
@@ -122,7 +121,10 @@ def snapshot_protected_science_files(
     digests: dict[str, str] = {}
 
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = sorted(d for d in dirnames if d not in _IGNORED_DIRS)
+        base = Path(dirpath)
+        dirnames[:] = sorted(
+            d for d in dirnames if d not in _IGNORED_DIRS and not is_third_party_python_dir(base / d)
+        )
         for fname in sorted(filenames):
             path = Path(dirpath) / fname
             if path.is_symlink() or not path.is_file():
@@ -254,6 +256,8 @@ def collect_figure_polish_targets(
                 rel = resolve_workspace_file(root, fig)
                 if rel is None or Path(rel).suffix.lower() not in _FIGURE_SUFFIXES:
                     continue
+                if is_in_third_party_python_tree(root, rel):
+                    continue
                 if study_id is None and rel in retired_figs and rel not in active_claim_figs:
                     continue
                 _add_unique(figures, rel)
@@ -280,7 +284,7 @@ def collect_figure_polish_targets(
                 for d in dirnames
                 if d not in _UNATTACHED_SKIP_DIRS
                 and not d.startswith(".")
-                and not is_pyvenv_dir(base / d)
+                and not is_third_party_python_dir(base / d)
             )
             for fname in sorted(filenames):
                 if Path(fname).suffix.lower() not in _UNATTACHED_DISK_FIGURE_SUFFIXES:
@@ -311,7 +315,7 @@ def collect_figure_polish_targets(
                 if d not in _IGNORED_DIRS
                 and d != "lemmata"
                 and not d.startswith(".")
-                and not is_pyvenv_dir(base / d)
+                and not is_third_party_python_dir(base / d)
             )
             for fname in sorted(filenames):
                 if not fname.endswith(".py"):

@@ -988,3 +988,160 @@ def test_track_run_extract_source_files_python_dash_m(tmp_path: Path) -> None:
     assert track_run_mod._extract_source_files(["pytest", "-m", "unit"], tmp_path) == []
 
 
+@pytest.mark.unit
+def test_track_run_max_wall_seconds_cancels_and_warns_without_observables(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import signal
+
+    script = tmp_path / "slow_no_obs.py"
+    script.write_text("import time\ntime.sleep(30)\n", encoding="utf-8")
+    rc = track_run_mod.run_tracked(
+        "run-wallcap",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Wallcap Test",
+        trigger_curate=False,
+        cancel_grace_seconds=0.3,
+        max_wall_seconds=0.4,
+    )
+    assert rc == -signal.SIGTERM
+    card = LemmataRunStore(tmp_path).get_run("run-wallcap")
+    assert card is not None
+    assert card.status == RunStatus.CANCELLED
+    assert not card.observables
+    stderr = capsys.readouterr().err
+    assert "cancelled without observables" in stderr
+    assert "run-wallcap" in stderr
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("bad_wall", [-1.0, 0.0, float("nan"), float("inf"), True])
+def test_track_run_rejects_invalid_max_wall_seconds(tmp_path: Path, bad_wall: Any) -> None:
+    script = tmp_path / "noop.py"
+    script.write_text("print('ok')\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="max_wall_seconds"):
+        track_run_mod.run_tracked(
+            "run-bad-wall",
+            [sys.executable, str(script)],
+            workspace=tmp_path,
+            trigger_curate=False,
+            max_wall_seconds=bad_wall,
+        )
+
+
+@pytest.mark.unit
+def test_track_run_max_wall_seconds_no_false_cancel_warning_when_child_exits_zero(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    script = tmp_path / "graceful_sigterm.py"
+    script.write_text(
+        "import signal, sys, time\n"
+        "signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    rc = track_run_mod.run_tracked(
+        "run-graceful",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Graceful Exit",
+        trigger_curate=False,
+        cancel_grace_seconds=0.5,
+        max_wall_seconds=0.6,
+    )
+    assert rc == 0
+    card = LemmataRunStore(tmp_path).get_run("run-graceful")
+    assert card is not None and card.status == RunStatus.SUCCESS
+    assert "cancelled without observables" not in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_track_run_max_wall_seconds_with_observables_suppresses_empty_cancel_warning(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    import signal
+
+    script = tmp_path / "obs_then_sleep.py"
+    script.write_text(
+        "import time\n"
+        'print(\'METRICS_JSON: {"gap": 0.42}\', flush=True)\n'
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    rc = track_run_mod.run_tracked(
+        "run-wallcap-obs",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Wallcap With Obs",
+        trigger_curate=False,
+        cancel_grace_seconds=0.3,
+        max_wall_seconds=0.6,
+    )
+    assert rc == -signal.SIGTERM
+    card = LemmataRunStore(tmp_path).get_run("run-wallcap-obs")
+    assert card is not None
+    assert card.status == RunStatus.CANCELLED
+    assert card.observables.get("gap") == 0.42
+    assert "cancelled without observables" not in capsys.readouterr().err
+
+
+@pytest.mark.unit
+def test_track_run_max_wall_seconds_escalates_to_sigkill_for_stubborn_child(tmp_path: Path) -> None:
+    import signal
+
+    script = tmp_path / "ignore_sigterm.py"
+    script.write_text(
+        "import signal, time\n"
+        "signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+        "time.sleep(30)\n",
+        encoding="utf-8",
+    )
+    rc = track_run_mod.run_tracked(
+        "run-stubborn-wall",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Stubborn Wallcap",
+        trigger_curate=False,
+        cancel_grace_seconds=0.3,
+        max_wall_seconds=0.6,
+    )
+    assert rc == -signal.SIGTERM
+    card = LemmataRunStore(tmp_path).get_run("run-stubborn-wall")
+    assert card is not None and card.status == RunStatus.CANCELLED
+
+
+@pytest.mark.unit
+def test_track_run_artifact_discovery_skips_third_party_python_dirs(tmp_path: Path) -> None:
+    script = tmp_path / "install_like.py"
+    script.write_text(
+        "from pathlib import Path\n"
+        "for rel in (\n"
+        "    'figs/real.png',\n"
+        "    'scratch/venv/lib/site-packages/scipy/dots.png',\n"
+        "    'scratch/customenv/share/icon.png',\n"
+        "    'scratch/bundle/scipy/dots.png',\n"
+        "):\n"
+        "    p = Path(rel)\n"
+        "    p.parent.mkdir(parents=True, exist_ok=True)\n"
+        "    p.write_bytes(b'png')\n"
+        "Path('scratch/customenv/pyvenv.cfg').write_text('home = /usr/bin\\n', encoding='utf-8')\n"
+        "Path('scratch/bundle/scipy-1.14.0.dist-info').mkdir(parents=True, exist_ok=True)\n",
+        encoding="utf-8",
+    )
+    rc = track_run_mod.run_tracked(
+        "run-skip-venv",
+        [sys.executable, str(script)],
+        workspace=tmp_path,
+        study="Skip Venv",
+        trigger_curate=False,
+    )
+    assert rc == 0
+    card = LemmataRunStore(tmp_path).get_run("run-skip-venv")
+    assert card is not None
+    assert card.figures == ["figs/real.png"]
+
+

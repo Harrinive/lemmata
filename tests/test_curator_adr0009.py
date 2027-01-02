@@ -2052,23 +2052,43 @@ def test_curator_jaccard_dedup_vetoes_conflicting_canonical_regimes(tmp_path: Pa
 
     assert _regimes_conflict({"N": 10**18}, {"N": 10**18 + 1}) is True
     assert _regimes_conflict({"x": float("nan")}, {"x": float("nan")}) is False
+    assert _regimes_conflict({"tol": 1e-6}, {"tol": "1e-6"}) is False
+    assert _regimes_conflict({"tol": 1e-4}, {"tol": "1e-4"}) is False
+    assert _regimes_conflict({"N": 64.0}, {"N": "64"}) is False
+    assert _regimes_conflict({"alpha": 0.5}, {"alpha": "0.50"}) is False
+    assert _regimes_conflict({"N": 1000}, {"N": "1e3"}) is False
+    assert _regimes_conflict({"N": "3"}, {"N": "3.0"}) is False
+    assert _regimes_conflict({"flag": True}, {"flag": "true"}) is False
+    assert _regimes_conflict({"flag": True}, {"flag": 1}) is True
+    assert _regimes_conflict({"bounds": {"min": 0, "max": 1}}, {"bounds": {"max": 1.0, "min": "0"}}) is False
+    assert _regimes_conflict({"bounds": {"min": 0, "max": 1}}, {"bounds": {"min": 0, "max": 2}}) is True
+    assert _regimes_conflict({"grid": [1, 2]}, {"grid": [1.0, "2"]}) is False
+    assert _regimes_conflict({"T": "300 K"}, {"T": "300  K"}) is False
+    assert _regimes_conflict({"x": None}, {"x": "none"}) is True
 
 
 @pytest.mark.unit
-def test_curator_figure_scan_skips_vendor_venv_and_unreadable_dirs(tmp_path: Path) -> None:
+def test_curator_figure_scan_skips_third_party_python_and_unreadable_dirs(tmp_path: Path) -> None:
     from lemmata_kg.curator import _discover_workspace_figures
 
     ws = tmp_path / "ws_vendor_figs"
     (ws / "figs").mkdir(parents=True)
     (ws / "figs" / "real.png").write_bytes(b"png")
+    (ws / "scratch" / "user_pkg").mkdir(parents=True)
+    (ws / "scratch" / "user_pkg" / "pyproject.toml").write_text("[project]\nname='u'\n", encoding="utf-8")
+    (ws / "scratch" / "user_pkg" / "u-0.1.dist-info").mkdir()
+    (ws / "scratch" / "user_pkg" / "user_plot.png").write_bytes(b"png")
     for bad in (
         ws / "scratch" / "venv" / "lib" / "python3.12" / "site-packages" / "scipy" / "dots.png",
         ws / "scratch" / "pydeps" / "scipy" / "dots.png",
+        ws / "scratch" / "vendor_bundle" / "numpy" / "icon.png",
         ws / "scratch" / "dist-packages" / "pkg" / "icon.png",
         ws / "scratch" / "myenv" / "lib" / "dots.png",
     ):
         bad.parent.mkdir(parents=True, exist_ok=True)
         bad.write_bytes(b"png")
+    (ws / "scratch" / "pydeps" / "scipy-1.14.0.dist-info").mkdir(parents=True)
+    (ws / "scratch" / "vendor_bundle" / "numpy-2.1.0.dist-info").mkdir(parents=True)
     (ws / "scratch" / "myenv" / "pyvenv.cfg").write_text("home = /usr/bin\n", encoding="utf-8")
     locked = ws / "scratch" / "locked_dir"
     locked.mkdir(parents=True)
@@ -2077,4 +2097,4 @@ def test_curator_figure_scan_skips_vendor_venv_and_unreadable_dirs(tmp_path: Pat
         discovered = _discover_workspace_figures(ws)
     finally:
         locked.chmod(0o755)
-    assert list(discovered.keys()) == ["figs/real.png"]
+    assert sorted(discovered.keys()) == ["figs/real.png", "scratch/user_pkg/user_plot.png"]
